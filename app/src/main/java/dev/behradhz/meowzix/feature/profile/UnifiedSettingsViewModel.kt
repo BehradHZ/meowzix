@@ -18,6 +18,9 @@ import dev.behradhz.meowzix.domain.playback.AudioVisualizerRepository
 import dev.behradhz.meowzix.domain.playback.PlaybackMode
 import dev.behradhz.meowzix.domain.playback.RepeatMode
 import dev.behradhz.meowzix.playback.SleepTimerManager
+import dev.behradhz.meowzix.data.recommendation.ResearchStudy
+import dev.behradhz.meowzix.domain.recommendation.ResearchOverride
+import dev.behradhz.meowzix.domain.telegram.TelegramAnnouncement
 import dev.behradhz.meowzix.domain.recommendation.RecommendationFeedbackAction
 import dev.behradhz.meowzix.domain.recommendation.RecommendationFeedbackRepository
 import dev.behradhz.meowzix.domain.settings.AppearanceSettings
@@ -87,8 +90,41 @@ class UnifiedSettingsViewModel @Inject constructor(
     private val playbackController: PlaybackController,
     private val audioVisualizerRepository: AudioVisualizerRepository,
     private val sleepTimer: SleepTimerManager,
+    private val research: ResearchStudy,
     library: MusicLibraryRepository,
 ) : ViewModel() {
+    val researchEnrollment = research.enrollment.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    private val _announcements = MutableStateFlow<List<TelegramAnnouncement>>(emptyList())
+    val announcements = _announcements.asStateFlow()
+    private val _announcementStatus = MutableStateFlow("Check for news from the official Telegram channel.")
+    val announcementStatus = _announcementStatus.asStateFlow()
+    private var announcementsLoading = false
+
+    suspend fun enrollResearch() = research.enroll()
+    suspend fun withdrawResearch() = research.withdraw()
+    suspend fun setResearchOverride(value: ResearchOverride) = research.setOverride(value)
+    suspend fun exportResearch(): ByteArray = research.exportJson()
+
+    fun refreshAnnouncements() = launch {
+        if (announcementsLoading) return@launch
+        if (settings.networkPlaybackSettings.first().offlineMode) {
+            _announcementStatus.value = "Offline mode is enabled."
+            return@launch
+        }
+        announcementsLoading = true
+        _announcementStatus.value = "Loading announcements…"
+        try {
+            _announcements.value = telegram.officialAnnouncements()
+            _announcementStatus.value = if (_announcements.value.isEmpty()) "No announcements yet." else "Official channel announcements"
+        } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+            _announcementStatus.value = "Telegram did not respond. Try again."
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            _announcementStatus.value = "Official channel unavailable. Check Telegram connection and app configuration."
+        } finally { announcementsLoading = false }
+    }
+
     val state = combine(
         settings.appearanceSettings,
         settings.playbackPreferenceSettings,
@@ -279,7 +315,11 @@ class UnifiedSettingsViewModel @Inject constructor(
 
     suspend fun exportBackup(includeHistory: Boolean): ByteArray = backup.export(BackupOptions(includeHistory))
     suspend fun previewBackup(bytes: ByteArray): BackupPreview = backup.preview(bytes)
-    suspend fun restoreBackup(bytes: ByteArray): BackupRestoreResult = backup.restore(bytes)
+    suspend fun restoreBackup(bytes: ByteArray): BackupRestoreResult {
+        // Do not attribute imported listening events to this device's ongoing study.
+        research.withdraw()
+        return backup.restore(bytes)
+    }
 
     private fun launch(block: suspend () -> Unit) = viewModelScope.launch { block() }
 }

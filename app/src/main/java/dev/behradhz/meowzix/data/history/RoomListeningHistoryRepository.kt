@@ -9,6 +9,7 @@ import dev.behradhz.meowzix.data.db.TrackPreferenceStatsEntity
 import dev.behradhz.meowzix.data.db.TrackTimePreferenceEntity
 import dev.behradhz.meowzix.data.recommendation.AndroidAudioOutputContext
 import dev.behradhz.meowzix.data.recommendation.PersonalizationTrainer
+import dev.behradhz.meowzix.data.recommendation.ResearchStudy
 import dev.behradhz.meowzix.domain.history.ListeningEvent
 import dev.behradhz.meowzix.domain.history.ListeningEventSemantics
 import dev.behradhz.meowzix.domain.history.ListeningEventType
@@ -37,6 +38,7 @@ class RoomListeningHistoryRepository @Inject constructor(
     private val personalizationTrainer: PersonalizationTrainer,
     private val settings: SettingsRepository,
     private val audioOutputContext: AndroidAudioOutputContext? = null,
+    private val research: ResearchStudy? = null,
 ) : ListeningHistoryRepository {
     private val mutex = Mutex()
     private val active = mutableMapOf<UUID, ActivePlayback>()
@@ -243,6 +245,7 @@ class RoomListeningHistoryRepository @Inject constructor(
     }
 
     override suspend fun clear() = mutex.withLock {
+        research?.withdraw()
         active.clear()
         currentSession = null
         lastCompletion = null
@@ -258,6 +261,7 @@ class RoomListeningHistoryRepository @Inject constructor(
     }
 
     override suspend fun resetPersonalization() = mutex.withLock {
+        research?.withdraw()
         active.clear()
         // The trainer clears aggregates and the model under the same lock used by rebuilds.
         lastCompletion = null

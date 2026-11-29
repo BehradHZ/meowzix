@@ -50,6 +50,11 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "TELEGRAM_API_ID", telegramApiId.asBuildConfigString())
         buildConfigField("String", "TELEGRAM_API_HASH", telegramApiHash.asBuildConfigString())
+        // Public channel identity is build-time configuration, never a bot token or credential.
+        buildConfigField("String", "ANNOUNCEMENT_CHANNEL", providers.gradleProperty("MEOWZIX_ANNOUNCEMENT_CHANNEL")
+            .orElse(providers.environmentVariable("MEOWZIX_ANNOUNCEMENT_CHANNEL")).getOrElse("").asBuildConfigString())
+        buildConfigField("String", "ANNOUNCEMENT_CHAT_ID", providers.gradleProperty("MEOWZIX_ANNOUNCEMENT_CHAT_ID")
+            .orElse(providers.environmentVariable("MEOWZIX_ANNOUNCEMENT_CHAT_ID")).getOrElse("").asBuildConfigString())
     }
 
     signingConfigs {

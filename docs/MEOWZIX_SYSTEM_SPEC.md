@@ -2733,7 +2733,9 @@ Pure shuffle:
 - completion rate
 ```
 
-These metrics stay local unless the user explicitly opts into diagnostics.
+These metrics stay local unless the user explicitly opts into diagnostics. Diagnostics alone never grants research sharing permission.
+
+The optional music recommendation research protocol compares a traditional ranked-list control with a future genuine generative sequential model. See [ADR 014](architecture/ADR_014_RECOMMENDATION_RESEARCH.md). Participation requires separate informed opt-in; assignment is randomized and persistent per enrollment, while a Spermer-only QA override is explicitly flagged. Until a genuine generator is registered and ready, all installations use the ranker and outputs are labeled as pilot data. Research exports are user-initiated local files, never automatically uploaded. Nonparticipants and Pure Shuffle are not enrolled or altered.
 
 The app MAY compare Smart vs Pure behavior locally, but must not silently turn Pure Shuffle into an experiment.
 

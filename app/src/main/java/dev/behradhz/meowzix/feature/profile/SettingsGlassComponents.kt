@@ -529,12 +529,12 @@ internal fun SettingsDangerRow(title: String, subtitle: String, icon: ImageVecto
 internal enum class SettingsDangerAction(val title: String, val message: String, val confirm: String) {
     CLEAR_HISTORY(
         "Clear listening history?",
-        "This deletes raw listening events and rebuild-derived state from that history. This cannot be undone.",
+        "This deletes raw listening events and rebuild-derived state, and ends any active research enrollment. This cannot be undone.",
         "Clear history",
     ),
     RESET_PERSONALIZATION(
         "Reset personalization?",
-        "Learned recommendation state and feedback will be reset. Your music library is preserved; listening history is handled separately.",
+        "Learned recommendation state and feedback will be reset, and any research enrollment will end. Your music library is preserved; listening history is handled separately.",
         "Reset",
     ),
     DISCONNECT_TELEGRAM(

@@ -112,6 +112,7 @@ import dev.behradhz.meowzix.domain.backup.BackupPreview
 import dev.behradhz.meowzix.domain.playback.PlaybackMode
 import dev.behradhz.meowzix.domain.playback.RepeatMode
 import dev.behradhz.meowzix.domain.recommendation.RecommendationFeedbackAction
+import dev.behradhz.meowzix.domain.recommendation.ResearchOverride
 import dev.behradhz.meowzix.domain.settings.ThemePreference
 import dev.behradhz.meowzix.domain.settings.PlayerAccentSource
 import dev.behradhz.meowzix.domain.settings.PlayerSeekBarStyle
@@ -147,6 +148,9 @@ fun UnifiedSettingsScreen(
     val storageUsage by viewModel.storageUsage.collectAsStateWithLifecycle()
     val sleepTimer by viewModel.sleepTimerState.collectAsStateWithLifecycle()
     val hasCurrentTrack by viewModel.hasCurrentTrack.collectAsStateWithLifecycle()
+    val researchEnrollment by viewModel.researchEnrollment.collectAsStateWithLifecycle()
+    val announcements by viewModel.announcements.collectAsStateWithLifecycle()
+    val announcementStatus by viewModel.announcementStatus.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var volumeButtonAccess by remember(context) {
         mutableStateOf(VolumeButtonAccessibilityService.hasAccess(context))
@@ -176,6 +180,8 @@ fun UnifiedSettingsScreen(
     }
     val scope = rememberCoroutineScope()
     var includeHistoryInBackup by remember { mutableStateOf(false) }
+    var researchDialog by remember { mutableStateOf<String?>(null) }
+    var researchBusy by remember { mutableStateOf(false) }
     var pendingRestore by remember { mutableStateOf<Pair<ByteArray, BackupPreview>?>(null) }
     var selectedCategory by rememberSaveable { mutableStateOf<SettingsCategory?>(null) }
     var activeFeedbackExpanded by rememberSaveable { mutableStateOf(false) }
@@ -183,6 +189,32 @@ fun UnifiedSettingsScreen(
     var versionTaps by rememberSaveable { mutableIntStateOf(0) }
     BackHandler(enabled = selectedCategory != null) { selectedCategory = null }
     val telegramConnected = telegramAuth.step is TelegramAuthStep.Ready
+
+    val researchExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) scope.launch {
+            researchBusy = true
+            try {
+                val bytes = viewModel.exportResearch()
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
+                        ?: error("Unable to open research export destination")
+                }
+                Toast.makeText(context, "Research file saved. Share it only if you choose.", Toast.LENGTH_LONG).show()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Toast.makeText(context, "Research export failed. No automatic upload occurred.", Toast.LENGTH_LONG).show()
+            } finally { researchBusy = false }
+        }
+    }
+
+    LaunchedEffect(selectedCategory, telegramConnected, state.network.offlineMode) {
+        if (selectedCategory == SettingsCategory.INFORMATION && telegramConnected &&
+            !state.network.offlineMode && BuildConfig.ANNOUNCEMENT_CHANNEL.isNotBlank() &&
+            BuildConfig.ANNOUNCEMENT_CHAT_ID.isNotBlank()) viewModel.refreshAnnouncements()
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
@@ -735,6 +767,69 @@ fun UnifiedSettingsScreen(
                     }
             }
             if (page == SettingsCategory.DATA) {
+                item(key = "research-study") {
+                    SettingsGlassSection(hazeState, "Music recommendation study",
+                        "Optional participation and manual research export", Icons.Rounded.Shield) {
+                        val enrolled = researchEnrollment
+                        SettingsActionRow(
+                            if (enrolled == null) "Join research study" else "Research participation",
+                            if (enrolled == null) "Compare recommendation approaches. No data is automatically shared."
+                            else if (state.recommendations.smartRecommendationsEnabled && state.network.listeningHistoryEnabled)
+                                "Enrolled · data stays on this device until you choose to export."
+                            else "Enrolled · collection paused by your privacy settings.",
+                            Icons.Rounded.PrivacyTip,
+                            if (enrolled == null) "Join" else "Leave",
+                            { researchDialog = if (enrolled == null) "join" else "leave" },
+                            enabled = !researchBusy && (enrolled != null ||
+                                (state.recommendations.smartRecommendationsEnabled && state.network.listeningHistoryEnabled)),
+                            showSubtitle = true, subtitleMaxLines = 4,
+                        )
+                        if (enrolled == null && (!state.recommendations.smartRecommendationsEnabled ||
+                                !state.network.listeningHistoryEnabled)) {
+                            Text("Enable Smart recommendations and listening history to join.",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (enrolled != null) {
+                            SettingsRowDivider()
+                            SettingsActionRow("Export research dataset",
+                                "Pseudonymized events, rewards, catalog and recommendation outputs. You choose the file destination.",
+                                Icons.Rounded.Download, "Export", { researchDialog = "export" },
+                                enabled = !researchBusy, showSubtitle = true, subtitleMaxLines = 4)
+                        }
+                        // Assignment is not a user-facing preference. Only QA controls are hidden;
+                        // consent and export always remain visible.
+                        if (enrolled != null && state.appearance.spermerModeEnabled) {
+                            SettingsRowDivider()
+                            SettingsInfoRow("Assigned study group", enrolled.assignedArm.name, Icons.Rounded.BugReport)
+                            ResearchOverride.entries.forEach { choice ->
+                                SettingsRowDivider()
+                                SettingsActionRow(
+                                    when (choice) {
+                                        ResearchOverride.AUTO -> "Automatic assignment"
+                                        ResearchOverride.RANKER -> "Force Ranker (QA)"
+                                        ResearchOverride.GENERATIVE -> "Force Generative (QA)"
+                                    },
+                                    if (choice == ResearchOverride.GENERATIVE)
+                                        "Activates only when a genuine generator is registered and ready."
+                                    else "Overrides are flagged in exported decisions.",
+                                    Icons.Rounded.BugReport,
+                                    if (enrolled.override == choice) "Selected" else "Select",
+                                    {
+                                        scope.launch {
+                                            runCatching { viewModel.setResearchOverride(choice) }
+                                                .onFailure { Toast.makeText(context, "Unable to change research mode", Toast.LENGTH_SHORT).show() }
+                                        }
+                                    },
+                                    enabled = !researchBusy && enrolled.override != choice,
+                                    showSubtitle = true, subtitleMaxLines = 3,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (page == SettingsCategory.DATA) {
                 item(key = "backup") {
                         SettingsGlassSection(hazeState, "Backup & restore", "Take your preferences with you", Icons.Rounded.Backup) {
                             SettingsToggleRow("Include listening history", "Off by default; trained model weights are never exported",
@@ -775,6 +870,35 @@ fun UnifiedSettingsScreen(
                     }
             }
             if (page == SettingsCategory.INFORMATION) {
+                item(key = "announcements") {
+                    SettingsGlassSection(hazeState, "Announcements", "News from the official public Telegram channel", Icons.Rounded.CloudDone) {
+                        val configured = BuildConfig.ANNOUNCEMENT_CHANNEL.isNotBlank() &&
+                            BuildConfig.ANNOUNCEMENT_CHAT_ID.isNotBlank()
+                        SettingsActionRow("Official news",
+                            when {
+                                !configured -> "The official channel has not been configured in this build."
+                                state.network.offlineMode -> "Offline mode is enabled."
+                                !telegramConnected -> "Connect Telegram to load the public channel."
+                                else -> announcementStatus
+                            },
+                            Icons.Rounded.CloudDone, "Refresh", { viewModel.refreshAnnouncements() },
+                            enabled = configured && telegramConnected && !state.network.offlineMode,
+                            showSubtitle = true, subtitleMaxLines = 4)
+                        announcements.forEach { announcement ->
+                            SettingsRowDivider()
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(java.time.Instant.ofEpochSecond(announcement.publishedEpochSeconds)
+                                    .atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                // Plain text only: posts cannot execute commands, alter experiments,
+                                // launch downloads or silently change app settings.
+                                Text(announcement.text, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                }
                 item(key = "information") {
                     SettingsInformationContent(
                         hazeState = hazeState,
@@ -860,6 +984,43 @@ fun UnifiedSettingsScreen(
         )
     }
 
+    researchDialog?.let { action ->
+        AlertDialog(
+            onDismissRequest = { researchDialog = null },
+            title = { Text(when (action) {
+                "join" -> "Join the music recommendation study?"
+                "leave" -> "Leave the study?"
+                else -> "Create a research dataset?"
+            }) },
+            text = {
+                Text(when (action) {
+                    "join" -> "This optional university research study compares ranked and generative music recommendations. You may be randomly assigned to either approach when both are available. The app stores listening events (including times, skips, completion and queue actions), coarse audio-output context, pseudonymized library metadata and recommendation outputs locally. It does not upload them. You choose whether to export and share a file. You can leave at any time; ordinary playback remains available. Exported files already shared cannot be recalled."
+                    "leave" -> "This removes your study identity and local research decision log. Personal listening history remains unless you clear it separately. Files you previously exported or shared cannot be recalled."
+                    else -> "The file contains post-enrollment listening behavior, pseudonymized identifiers and metadata tokens, relative times, context, rewards and recommendation outputs. It is not anonymous: listening patterns may be identifying. The app will not send it to anyone. Choose a trusted storage destination and share it only with the intended researcher."
+                })
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    researchDialog = null
+                    when (action) {
+                        "export" -> researchExportLauncher.launch("meowzix-research.json")
+                        else -> scope.launch {
+                            researchBusy = true
+                            try {
+                                if (action == "join") viewModel.enrollResearch() else viewModel.withdrawResearch()
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                Toast.makeText(context, "Unable to change study participation.", Toast.LENGTH_LONG).show()
+                            } finally { researchBusy = false }
+                        }
+                    }
+                }) { Text(when (action) { "join" -> "I consent and join"; "leave" -> "Leave"; else -> "Choose destination" }) }
+            },
+            dismissButton = { TextButton(onClick = { researchDialog = null }) { Text("Cancel") } },
+        )
+    }
+
     pendingDanger?.let { action ->
         AlertDialog(
             onDismissRequest = { pendingDanger = null },
@@ -890,7 +1051,7 @@ fun UnifiedSettingsScreen(
                     Text("${preview.unresolvedTrackReferences} track references cannot currently be matched")
                     if (preview.conflicts > 0) Text("${preview.conflicts} existing records have detectable conflicts; restore uses merge/non-destructive semantics.")
                     Text(if (preview.includeHistory) "Listening history is included" else "Listening history is not included")
-                    Text("Restore merges state; it does not replace your library or Telegram login.")
+                    Text("Restore merges state; it does not replace your library or Telegram login. An active research enrollment will end to avoid mixing imported history with study data.")
                 }
             },
             confirmButton = {

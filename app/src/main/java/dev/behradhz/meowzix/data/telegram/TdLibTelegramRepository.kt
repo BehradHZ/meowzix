@@ -108,6 +108,28 @@ class TdLibTelegramRepository @Inject constructor(
         startClient()
     }
 
+    override suspend fun officialAnnouncements(): List<dev.behradhz.meowzix.domain.telegram.TelegramAnnouncement> {
+        val username = BuildConfig.ANNOUNCEMENT_CHANNEL.trim().removePrefix("@")
+        val channelId = BuildConfig.ANNOUNCEMENT_CHAT_ID.toLongOrNull()
+            ?: error("Official announcement channel is not configured.")
+        require(username.matches(Regex("[A-Za-z0-9_]{5,32}")) && channelId < 0L) {
+            "Official announcement channel is not configured."
+        }
+        check(authState.value.step is TelegramAuthStep.Ready) { "Connect Telegram to read announcements." }
+        val activeClient = client ?: error("Telegram is not connected.")
+        return withTimeout(15_000L) {
+            val chat = activeClient.send(TdApi.SearchPublicChat(username))
+            val type = chat.type as? TdApi.ChatTypeSupergroup
+            check(chat.id == channelId && type?.isChannel == true) { "Official channel identity did not match." }
+            val messages = activeClient.send(TdApi.GetChatHistory(chat.id, 0L, 0, 20, false))
+            messages.messages.asSequence().filter { it.chatId == channelId }.mapNotNull { message ->
+                val content = message.content as? TdApi.MessageText ?: return@mapNotNull null
+                val body = content.text.text.trim().take(2_000).takeIf(String::isNotBlank) ?: return@mapNotNull null
+                dev.behradhz.meowzix.domain.telegram.TelegramAnnouncement(message.id, body, message.date.toLong())
+            }.distinctBy { it.id }.sortedByDescending { it.id }.take(10).toList()
+        }
+    }
+
     override fun submitPhoneNumber(phoneNumber: String) = submit(
         value = normalizeTelegramPhoneNumber(phoneNumber),
         emptyMessage = "Enter your phone number (e.g. 09123456789 or +989123456789).",

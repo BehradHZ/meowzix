@@ -5,6 +5,7 @@ import androidx.room.Room
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
+import dagger.multibindings.Multibinds
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
@@ -50,7 +51,8 @@ import dev.behradhz.meowzix.data.localmedia.LocalMediaScanner
 import dev.behradhz.meowzix.data.localmedia.MediaStoreScanner
 import dev.behradhz.meowzix.data.recommendation.AndroidPcmAudioFeatureExtractor
 import dev.behradhz.meowzix.data.recommendation.DataStoreRecommendationFeedbackRepository
-import dev.behradhz.meowzix.data.recommendation.HeuristicRecommendationEngine
+import dev.behradhz.meowzix.data.recommendation.ResearchRecommendationRouter
+import dev.behradhz.meowzix.domain.recommendation.GenerativeResearchProvider
 import dev.behradhz.meowzix.data.recommendation.LocalLinearPersonalizationModel
 import dev.behradhz.meowzix.data.recommendation.RoomLoudnessNormalizationRepository
 import dev.behradhz.meowzix.data.repository.LocalMusicLibraryRepository
@@ -102,7 +104,8 @@ abstract class RepositoryModule {
     @Binds @Singleton abstract fun bindSettingsRepository(impl: DataStoreSettingsRepository): SettingsRepository
     @Binds @Singleton abstract fun bindPlaylistRepository(impl: RoomPlaylistRepository): PlaylistRepository
     @Binds @Singleton abstract fun bindListeningHistoryRepository(impl: RoomListeningHistoryRepository): ListeningHistoryRepository
-    @Binds @Singleton abstract fun bindRecommendationEngine(impl: HeuristicRecommendationEngine): RecommendationEngine
+    @Binds @Singleton abstract fun bindRecommendationEngine(impl: ResearchRecommendationRouter): RecommendationEngine
+    @Multibinds abstract fun generativeResearchProviders(): Set<GenerativeResearchProvider>
     @Binds @Singleton abstract fun bindRecommendationFeedbackRepository(impl: DataStoreRecommendationFeedbackRepository): RecommendationFeedbackRepository
     @Binds @Singleton abstract fun bindPersonalizationModel(impl: LocalLinearPersonalizationModel): PersonalizationModel
     @Binds @Singleton abstract fun bindAudioFeatureExtractor(impl: AndroidPcmAudioFeatureExtractor): AudioFeatureExtractor

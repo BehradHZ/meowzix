@@ -1,0 +1,90 @@
+package dev.behradhz.meowzix.data.recommendation
+
+import android.content.Context
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.behradhz.meowzix.data.db.*
+import dev.behradhz.meowzix.data.settings.DataStoreSettingsRepository
+import dev.behradhz.meowzix.domain.recommendation.*
+import dev.behradhz.meowzix.domain.settings.*
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
+import org.junit.*
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class ResearchStudyTest {
+    @Test fun exportRequiresEnrollmentExcludesPriorInstancesAndNeverWritesRawIdentifiers() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, MeowzixDatabase::class.java).build()
+        val directory = File(context.cacheDir, "research-test-" + UUID.randomUUID()).apply { mkdirs() }
+        val prefScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefs = PreferenceDataStoreFactory.create(scope = prefScope) { File(directory, "study.preferences_pb") }
+        val smart = MutableStateFlow(RecommendationPreferenceSettings(smartRecommendationsEnabled = true))
+        val network = MutableStateFlow(NetworkPlaybackSettings(listeningHistoryEnabled = true))
+        val appearance = MutableStateFlow(AppearanceSettings(spermerModeEnabled = false))
+        val settings = object : SettingsRepository by DataStoreSettingsRepository(context) {
+            override val recommendationPreferenceSettings = smart
+            override val networkPlaybackSettings = network
+            override val appearanceSettings = appearance
+        }
+        val study = ResearchStudy(db, settings, prefs, File(directory, "decisions.ndjson"))
+        val track = UUID.randomUUID()
+        val session = UUID.randomUUID().toString()
+        val old = UUID.randomUUID().toString()
+        val fresh = UUID.randomUUID().toString()
+        suspend fun event(playback: String, type: String, time: Long) {
+            db.historyDao().insertEvent(ListeningEventEntity(UUID.randomUUID().toString(), playback, track.toString(),
+                session, type, time, 9, 1, "MORNING", false, 1000L, 180000L, 0.95,
+                "USER", "ORDERED", outputClass = "WIRED", offlineOnly = true))
+        }
+        try {
+            db.libraryDao().upsertTrack(TrackEntity(track.toString(), "PRIVATE TITLE", "private title", "Private Artist",
+                "private artist", "Private Album", 180000L, 7, 1998, null, false, false, 1L, 1L))
+            db.historyDao().upsertSession(ListeningSessionEntity(session, 1L, null, "ORDERED"))
+            event(old, "PLAY_STARTED", 1L)
+            assertTrue(runCatching { study.exportJson() }.isFailure)
+            study.enroll()
+            val enrolled = requireNotNull(study.enrollment.first())
+            // A playback started before consent must not enter the exported dataset via its later outcome.
+            event(old, "PLAY_COMPLETED", enrolled.consentedAtMs + 1)
+            event(fresh, "MANUAL_SELECTED", enrolled.consentedAtMs + 2)
+            event(fresh, "PLAY_STARTED", enrolled.consentedAtMs + 3)
+            event(fresh, "PLAY_COMPLETED", enrolled.consentedAtMs + 4)
+            study.setOverride(ResearchOverride.GENERATIVE)
+            assertEquals(ResearchOverride.AUTO, study.enrollment.first()?.override)
+            val selection = ResearchExperiment.select(enrolled, false)
+            study.recordDecision(enrolled, selection, "ranker-test", "smart_queue", listOf(track), 1)
+            smart.value = smart.value.copy(smartRecommendationsEnabled = false)
+            study.recordDecision(enrolled, selection, "ranker-test", "smart_queue", listOf(track), 1)
+            val exported = study.exportJson().toString(Charsets.UTF_8)
+            val json = JSONObject(exported)
+            assertEquals(3, json.getJSONArray("events").length())
+            assertEquals(1, json.getJSONArray("rewards").length())
+            assertEquals(1, json.getJSONArray("decisions").length())
+            assertEquals("RANKER", json.getJSONArray("decisions").getJSONObject(0).getString("actual_engine"))
+            assertTrue(json.getJSONArray("decisions").getJSONObject(0).getBoolean("pilot"))
+            assertEquals(json.getJSONArray("events").getJSONObject(0).getString("track"),
+                json.getJSONArray("catalog").getJSONObject(0).getString("track"))
+            for (raw in listOf(track.toString(), fresh, old, session, "PRIVATE TITLE", "private artist", "Private Album")) {
+                assertFalse("Export contains a raw private identifier", exported.contains(raw))
+            }
+            study.withdraw()
+            assertNull(study.enrollment.first())
+            assertTrue(runCatching { study.exportJson() }.isFailure)
+            assertFalse(File(directory, "decisions.ndjson").exists())
+        } finally {
+            prefScope.cancel()
+            db.close()
+            directory.deleteRecursively()
+        }
+    }
+}
