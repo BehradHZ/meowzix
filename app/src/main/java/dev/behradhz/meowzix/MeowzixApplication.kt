@@ -21,6 +21,7 @@ class MeowzixApplication : Application() {
     @Inject lateinit var managedStorageManager: ManagedStorageManager
     @Inject lateinit var smartQueueLiveAdapter: SmartQueueLiveAdapter
     @Inject lateinit var smartOutcomeAdaptationObserver: SmartOutcomeAdaptationObserver
+    @Inject lateinit var researchStudy: dev.behradhz.meowzix.data.recommendation.ResearchStudy
 
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -31,6 +32,11 @@ class MeowzixApplication : Application() {
         personalizationTrainer.refreshIfStale()
         smartQueueLiveAdapter.initialize()
         smartOutcomeAdaptationObserver.initialize()
+        applicationScope.launch {
+            try { researchStudy.prepareAssignment() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { /* Research assignment must not prevent startup. */ }
+        }
         applicationScope.launch {
             managedStorageManager.reconcileAndEnforceBudget()
         }

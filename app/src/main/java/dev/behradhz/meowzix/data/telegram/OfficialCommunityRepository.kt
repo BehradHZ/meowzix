@@ -98,6 +98,7 @@ class OfficialCommunityRepository @Inject constructor(
 
     suspend fun sendResearch(
         prepare: suspend () -> ByteArray,
+        reserveSubmission: suspend () -> Boolean = { true },
         stillConsented: suspend () -> Boolean,
     ): OfficialDelivery = lock.withLock {
         val (client, account) = withTimeout(15_000L) { session() }
@@ -122,6 +123,8 @@ class OfficialCommunityRepository @Inject constructor(
             if (start != OfficialDelivery.CONFIRMED) return@withLock start
             withTimeout(15_000L) { requireSession(client, account) }
             check(stillConsented()) { "Research participation or network settings changed." }
+            check(reserveSubmission()) { "Submission already started or collection disabled." }
+            if (!stillConsented()) return@withLock OfficialDelivery.REJECTED
             retain = true // Cancellation/timeout after dispatch may leave a TDLib upload pending.
             val result = deliver(client, chat.id) {
                 client.sendBound(TdApi.SendMessage(chat.id, null, null, null, null,

@@ -19,7 +19,6 @@ import dev.behradhz.meowzix.domain.playback.PlaybackMode
 import dev.behradhz.meowzix.domain.playback.RepeatMode
 import dev.behradhz.meowzix.playback.SleepTimerManager
 import dev.behradhz.meowzix.data.recommendation.ResearchStudy
-import dev.behradhz.meowzix.domain.recommendation.ResearchOverride
 import dev.behradhz.meowzix.domain.telegram.TelegramAnnouncement
 import dev.behradhz.meowzix.domain.recommendation.RecommendationFeedbackAction
 import dev.behradhz.meowzix.domain.recommendation.RecommendationFeedbackRepository
@@ -112,7 +111,6 @@ class UnifiedSettingsViewModel @Inject constructor(
         research.enroll()
     }
     suspend fun withdrawResearch() = research.withdraw()
-    suspend fun setResearchOverride(value: ResearchOverride) = research.setOverride(value)
     suspend fun exportResearch(): ByteArray = research.exportPackage()
     suspend fun canShareResearch(): Boolean = research.enrollment.first() != null &&
         !settings.networkPlaybackSettings.first().offlineMode
@@ -138,8 +136,11 @@ class UnifiedSettingsViewModel @Inject constructor(
                     else "Join requested; membership not yet confirmed."
                 "send" -> {
                     val enrollment = requireNotNull(research.enrollment.first())
-                    check(research.beginSubmission(enrollment)) { "Submission already started or collection disabled." }
-                    val delivery = officialCommunity.sendResearch(prepare = { research.exportPackage() }) {
+                    check(research.submission.first() == null) { "Submission already started." }
+                    val delivery = officialCommunity.sendResearch(
+                        prepare = { research.exportPackage() },
+                        reserveSubmission = { research.beginSubmission(enrollment) },
+                    ) {
                         research.enrollment.first() == enrollment && research.collectionAllowed() &&
                             settings.appearanceSettings.first().spermerModeEnabled &&
                             !settings.networkPlaybackSettings.first().offlineMode
@@ -368,7 +369,7 @@ class UnifiedSettingsViewModel @Inject constructor(
         _storageUsage.value = managedStorage.reconcileAndEnforceBudget()
     }
     fun clearHistory() = launch { history.clear() }
-    fun resetPersonalization() = launch { history.resetPersonalization(); feedback.clearAll() }
+    fun resetPersonalization() = launch { research.withdraw(); history.resetPersonalization(); feedback.clearAll() }
     fun clearRecommendationFeedback() = launch { feedback.clearAll() }
     fun undoRecommendationFeedback(trackId: UUID, action: RecommendationFeedbackAction) =
         launch { feedback.undo(trackId, action) }

@@ -46,7 +46,6 @@ class ResearchStudy internal constructor(
     private val secretKey = stringPreferencesKey("secret")
     private val floorKey = longPreferencesKey("floor")
     private val timeKey = longPreferencesKey("consented_at")
-    private val overrideKey = stringPreferencesKey("override")
     private val assignmentKey = stringPreferencesKey("assigned_arm")
     private val submissionKey = stringPreferencesKey("submission")
     private val decisionLimitKey = androidx.datastore.preferences.core.booleanPreferencesKey("decision_limit_reached")
@@ -91,7 +90,7 @@ class ResearchStudy internal constructor(
         val time = p[timeKey] ?: return null
         if (p[secretKey].isNullOrBlank()) return null
         return ResearchEnrollment(id, floor, time, assignedArm(p) ?: ResearchExperiment.assignment(id),
-            ResearchOverride.entries.firstOrNull { it.name == p[overrideKey] } ?: ResearchOverride.AUTO)
+            ResearchOverride.AUTO)
     }
 
     suspend fun collectionAllowed(): Boolean =
@@ -114,7 +113,6 @@ class ResearchStudy internal constructor(
                 it[secretKey] = secret.joinToString("") { b -> "%02x".format(b.toInt() and 0xff) }
                 it[floorKey] = floor
                 it[timeKey] = now
-                it[overrideKey] = ResearchOverride.AUTO.name
             }
         }
     }
@@ -128,14 +126,6 @@ class ResearchStudy internal constructor(
                 arm?.let { p[assignmentKey] = it.name }
             }
             if (decisions.exists()) check(decisions.delete()) { "Unable to clear local study log." }
-        }
-    }
-
-    suspend fun setOverride(value: ResearchOverride): Unit = withContext(Dispatchers.IO) {
-        lock.withLock {
-            if (!settings.appearanceSettings.first().spermerModeEnabled) return@withLock
-            if (decode(store.data.first()) == null) return@withLock
-            store.edit { it[overrideKey] = value.name }
         }
     }
 

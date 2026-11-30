@@ -796,9 +796,10 @@ fun UnifiedSettingsScreen(
                                 modifier = Modifier.padding(horizontal = 12.dp),
                                 style = MaterialTheme.typography.bodySmall)
                         }
-                        val status = when (researchSubmission) {
-                            "confirmed" -> "ZIP sent to Telegram. Bot upload not independently confirmed."
-                            "pending" -> "Delivery uncertain or in progress. Check the bot chat before contacting support."
+                        val status = when {
+                            communityBusy && researchDeliveryStatus.isNotBlank() -> researchDeliveryStatus
+                            researchSubmission == "confirmed" -> "ZIP sent to Telegram. Bot upload not independently confirmed."
+                            researchSubmission == "pending" -> "Delivery uncertain. Check the bot chat before contacting support."
                             else -> researchDeliveryStatus
                         }
                         if (status.isNotBlank()) Text(status, modifier = Modifier.padding(12.dp),
