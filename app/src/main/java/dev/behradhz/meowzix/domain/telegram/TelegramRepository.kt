@@ -152,6 +152,9 @@ sealed interface TelegramSendEnqueueResult {
 }
 
 interface TelegramRepository {
+    /** Read-only official public channel; no chat joining, posting or music import. */
+    suspend fun officialAnnouncements(): List<TelegramAnnouncement> = emptyList()
+
     val authState: StateFlow<TelegramAuthState>
     val musicSourceState: StateFlow<TelegramMusicSourceState>
     val proxyState: StateFlow<TelegramProxyState>

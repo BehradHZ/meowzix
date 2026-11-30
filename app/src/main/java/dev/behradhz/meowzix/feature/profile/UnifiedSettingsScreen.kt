@@ -44,6 +44,8 @@ import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -121,6 +123,7 @@ import dev.behradhz.meowzix.domain.settings.LiveSongCardStyle
 import dev.behradhz.meowzix.domain.settings.LiveSongSideAction
 import dev.behradhz.meowzix.domain.settings.LibrarySelectionAction
 import dev.behradhz.meowzix.domain.telegram.TelegramAuthStep
+import dev.behradhz.meowzix.domain.telegram.AnnouncementKind
 import dev.behradhz.meowzix.playback.VolumeButtonAccessibilityService
 import dev.behradhz.meowzix.ui.components.SleepTimerMenuContent
 import dev.behradhz.meowzix.ui.components.sleepTimerStatusLabel
@@ -147,6 +150,10 @@ fun UnifiedSettingsScreen(
     val storageUsage by viewModel.storageUsage.collectAsStateWithLifecycle()
     val sleepTimer by viewModel.sleepTimerState.collectAsStateWithLifecycle()
     val hasCurrentTrack by viewModel.hasCurrentTrack.collectAsStateWithLifecycle()
+    val communityBusy by viewModel.communityBusy.collectAsStateWithLifecycle()
+    val communityStatus by viewModel.communityStatus.collectAsStateWithLifecycle()
+    val announcements by viewModel.announcements.collectAsStateWithLifecycle()
+    val announcementStatus by viewModel.announcementStatus.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var volumeButtonAccess by remember(context) {
         mutableStateOf(VolumeButtonAccessibilityService.hasAccess(context))
@@ -176,12 +183,18 @@ fun UnifiedSettingsScreen(
     }
     val scope = rememberCoroutineScope()
     var includeHistoryInBackup by remember { mutableStateOf(false) }
+    var communityDialog by remember { mutableStateOf<String?>(null) }
     var pendingRestore by remember { mutableStateOf<Pair<ByteArray, BackupPreview>?>(null) }
     var selectedCategory by rememberSaveable { mutableStateOf<SettingsCategory?>(null) }
     var pendingIconSource by remember { mutableStateOf<LauncherIconColorSource?>(null) }
     var versionTaps by rememberSaveable { mutableIntStateOf(0) }
     BackHandler(enabled = selectedCategory != null) { selectedCategory = null }
     val telegramConnected = telegramAuth.step is TelegramAuthStep.Ready
+
+    LaunchedEffect(selectedCategory, telegramConnected, state.network.offlineMode) {
+        if (selectedCategory == SettingsCategory.INFORMATION && telegramConnected &&
+            !state.network.offlineMode && BuildConfig.ANNOUNCEMENT_CHANNEL.isNotBlank()) viewModel.refreshAnnouncements()
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
@@ -705,19 +718,23 @@ fun UnifiedSettingsScreen(
             }
             if (page == SettingsCategory.DATA) {
                 item(key = "backup") {
-                        SettingsGlassSection(hazeState, "Backup & restore", "Take your preferences with you", Icons.Rounded.Backup) {
-                            SettingsToggleRow("Include listening history", "Off by default; trained model weights are never exported",
+                        SettingsGlassSection(hazeState, "Personal backup & restore", "Move your settings and library preferences to another device", Icons.Rounded.Backup) {
+                            Text("Personal .mzx backup only. Includes playlists, favorites, lyrics and supported preferences. Reimport your music sources on the new device. Audio files, Telegram login and learned weights are not included.",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                style = MaterialTheme.typography.bodySmall)
+                            SettingsRowDivider()
+                            SettingsToggleRow("Include listening history", "Off by default; includes private listening data for your own restore",
                                 Icons.Rounded.History, includeHistoryInBackup, { includeHistoryInBackup = it })
                             SettingsRowDivider()
                             Row(
                                 Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Button(onClick = { exportLauncher.launch("meowzix-backup.mzx") }, modifier = Modifier.weight(1f)) { Text("Export") }
+                                Button(onClick = { exportLauncher.launch("meowzix-backup.mzx") }, modifier = Modifier.weight(1f)) { Text("Back up") }
                                 OutlinedButton(
                                     onClick = { importLauncher.launch(arrayOf("application/octet-stream", "application/*", "text/*")) },
                                     modifier = Modifier.weight(1f),
-                                ) { Text("Import") }
+                                ) { Text("Restore") }
                             }
                         }
                     }
@@ -744,6 +761,89 @@ fun UnifiedSettingsScreen(
                     }
             }
             if (page == SettingsCategory.INFORMATION) {
+                item(key = "official-community") {
+                    SettingsGlassSection(hazeState, "Meowzix Community",
+                        "Connect using your signed-in Telegram account", Icons.Rounded.CloudDone) {
+                        SettingsActionRow("Start official bot", "@MeowzixBot",
+                            Icons.Rounded.CloudDone, "Start", { communityDialog = "start" },
+                            enabled = telegramConnected && !state.network.offlineMode && !communityBusy,
+                            showSubtitle = true)
+                        SettingsRowDivider()
+                        SettingsActionRow("Join official channel", "@meowzix_player",
+                            Icons.Rounded.CloudDone, "Join", { communityDialog = "channel" },
+                            enabled = telegramConnected && !state.network.offlineMode && !communityBusy,
+                            showSubtitle = true)
+                        if (!telegramConnected || state.network.offlineMode || communityStatus.isNotBlank()) {
+                            Text(when {
+                                !telegramConnected -> "Connect Telegram first."
+                                state.network.offlineMode -> "Offline mode is enabled."
+                                else -> communityStatus
+                            }, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                item(key = "announcements") {
+                    SettingsGlassSection(hazeState, "Announcements", "News from the official public Telegram channel", Icons.Rounded.Notifications) {
+                        val configured = BuildConfig.ANNOUNCEMENT_CHANNEL.isNotBlank()
+                        SettingsActionRow("Official news",
+                            when {
+                                !configured -> "The official channel has not been configured in this build."
+                                state.network.offlineMode -> "Offline mode is enabled."
+                                !telegramConnected -> "Connect Telegram to load the public channel."
+                                else -> announcementStatus
+                            },
+                            Icons.Rounded.Notifications, "Refresh announcements", { viewModel.refreshAnnouncements() },
+                            enabled = configured && telegramConnected && !state.network.offlineMode,
+                            showSubtitle = true, subtitleMaxLines = 4, actionIcon = Icons.Rounded.Refresh)
+                        announcements.forEach { announcement ->
+                            SettingsRowDivider()
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val release = announcement.kind == AnnouncementKind.RELEASE
+                                val releaseUrl = announcement.updateReleaseUrl(BuildConfig.VERSION_NAME)
+                                val update = releaseUrl != null
+                                Row(verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Rounded.Notifications,
+                                        contentDescription = null, tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp))
+                                    Text(if (update) "New version available" else if (release) "Release" else "Announcement",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary)
+                                }
+                                if (release) {
+                                    Text("Meowzix " + announcement.version,
+                                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                }
+                                Text(java.time.Instant.ofEpochSecond(announcement.publishedEpochSeconds)
+                                    .atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                // Plain text only; a Telegram post cannot supply an executable URL.
+                                Text(announcement.text, style = MaterialTheme.typography.bodyMedium)
+                                if (update) {
+                                    Text("Installed: " + BuildConfig.VERSION_NAME,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Button(
+                                        onClick = {
+                                            try {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW,
+                                                    Uri.parse(releaseUrl ?: return@Button)))
+                                            } catch (_: ActivityNotFoundException) {
+                                                Toast.makeText(context, "No browser available.", Toast.LENGTH_SHORT).show()
+                                            } catch (_: SecurityException) {
+                                                Toast.makeText(context, "Unable to open official releases.", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                        enabled = !state.network.offlineMode,
+                                        modifier = Modifier.fillMaxWidth().testTag("announcement-update-" + announcement.id),
+                                    ) { Text("View release") }
+                                }
+                            }
+                        }
+                    }
+                }
                 item(key = "information") {
                     SettingsInformationContent(
                         hazeState = hazeState,
@@ -826,6 +926,23 @@ fun UnifiedSettingsScreen(
             dismissButton = {
                 TextButton(onClick = { pendingIconSource = null }) { Text("Cancel") }
             },
+        )
+    }
+
+    communityDialog?.let { action ->
+        val startBot = action == "start"
+        AlertDialog(
+            onDismissRequest = { communityDialog = null },
+            title = { Text(if (startBot) "Start @MeowzixBot?" else "Join the official channel?") },
+            text = { Text(if (startBot) "Send a start message to the official Meowzix bot using your Telegram account."
+                else "Join @meowzix_player using your Telegram account.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    communityDialog = null
+                    viewModel.performOfficialAction(action)
+                }) { Text(if (startBot) "Start bot" else "Join channel") }
+            },
+            dismissButton = { TextButton(onClick = { communityDialog = null }) { Text("Cancel") } },
         )
     }
 

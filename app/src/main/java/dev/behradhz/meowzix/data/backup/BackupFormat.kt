@@ -37,9 +37,10 @@ object BackupFormat {
                 append('\n')
             }
         }.toByteArray(StandardCharsets.UTF_8)
-        require(body.size <= MAX_BYTES)
         val digest = sha256(body)
-        return ("SHA256|$digest\n".toByteArray(StandardCharsets.UTF_8) + body)
+        val header = "SHA256|$digest\n".toByteArray(StandardCharsets.UTF_8)
+        require(body.size <= MAX_BYTES - header.size) { "Backup is too large" }
+        return header + body
     }
 
     fun decode(bytes: ByteArray): DecodedBackup {

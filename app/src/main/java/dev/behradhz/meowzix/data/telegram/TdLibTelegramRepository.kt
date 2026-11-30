@@ -108,6 +108,51 @@ class TdLibTelegramRepository @Inject constructor(
         startClient()
     }
 
+    override suspend fun officialAnnouncements(): List<dev.behradhz.meowzix.domain.telegram.TelegramAnnouncement> {
+        val username = BuildConfig.ANNOUNCEMENT_CHANNEL.trim().removePrefix("@")
+        val pinnedId = BuildConfig.ANNOUNCEMENT_CHAT_ID.trim().toLongOrNull()
+            ?: error("Official announcement channel is not configured.")
+        require(username.matches(Regex("[A-Za-z0-9_]{5,32}")) && pinnedId < 0L) {
+            "Official announcement channel is not configured."
+        }
+        check(authState.value.step is TelegramAuthStep.Ready) { "Connect Telegram to read announcements." }
+        val activeClient = client ?: error("Telegram is not connected.")
+        return withTimeout(15_000L) {
+            val chat = activeClient.send(TdApi.SearchPublicChat(username))
+            val type = chat.type as? TdApi.ChatTypeSupergroup
+            check(dev.behradhz.meowzix.domain.telegram.OfficialCommunity.matchesChannel(
+                pinnedId, chat.id, type?.isChannel == true)) { "Official channel identity did not match." }
+            val seen = mutableSetOf<Long>()
+            val announcements = mutableListOf<dev.behradhz.meowzix.domain.telegram.TelegramAnnouncement>()
+            var cursor = 0L
+            // TDLib may return fewer messages than requested; continue across short pages.
+            for (page in 0 until 8) {
+                val messages = activeClient.send(TdApi.GetChatHistory(chat.id, cursor, 0, 50, false))
+                val rows = messages.messages.filter { it.chatId == chat.id && seen.add(it.id) }
+                if (rows.isEmpty()) break
+                rows.forEach { message ->
+                    val raw = when (val content = message.content) {
+                        is TdApi.MessageText -> content.text.text
+                        is TdApi.MessagePhoto -> content.caption.text
+                        is TdApi.MessageVideo -> content.caption.text
+                        is TdApi.MessageDocument -> content.caption.text
+                        else -> null
+                    }
+                    if (raw != null) dev.behradhz.meowzix.domain.telegram.OfficialAnnouncement.parse(
+                        message.id, raw, message.date.toLong())?.let(announcements::add)
+                }
+                if (announcements.size >= 10 || seen.size >= 50) break
+                val next = rows.minOf { it.id }
+                if (cursor != 0L && next >= cursor) break
+                cursor = next
+            }
+            check(client === activeClient && authState.value.step is TelegramAuthStep.Ready) {
+                "Telegram session changed while reading announcements."
+            }
+            announcements.sortedByDescending { it.id }.take(10)
+        }
+    }
+
     override fun submitPhoneNumber(phoneNumber: String) = submit(
         value = normalizeTelegramPhoneNumber(phoneNumber),
         emptyMessage = "Enter your phone number (e.g. 09123456789 or +989123456789).",
