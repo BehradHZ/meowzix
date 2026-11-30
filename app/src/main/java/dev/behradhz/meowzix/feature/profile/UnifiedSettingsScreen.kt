@@ -2,6 +2,7 @@ package dev.behradhz.meowzix.feature.profile
 
 import android.Manifest
 import android.content.Intent
+import android.content.ClipData
 import android.content.ActivityNotFoundException
 import android.net.Uri
 import android.provider.Settings
@@ -113,6 +114,7 @@ import dev.behradhz.meowzix.domain.playback.PlaybackMode
 import dev.behradhz.meowzix.domain.playback.RepeatMode
 import dev.behradhz.meowzix.domain.recommendation.RecommendationFeedbackAction
 import dev.behradhz.meowzix.domain.recommendation.ResearchOverride
+import dev.behradhz.meowzix.data.recommendation.ResearchDatasetPackage
 import dev.behradhz.meowzix.domain.settings.ThemePreference
 import dev.behradhz.meowzix.domain.settings.PlayerAccentSource
 import dev.behradhz.meowzix.domain.settings.PlayerSeekBarStyle
@@ -184,6 +186,7 @@ fun UnifiedSettingsScreen(
     var includeHistoryInBackup by remember { mutableStateOf(false) }
     var researchDialog by remember { mutableStateOf<String?>(null) }
     var researchBusy by remember { mutableStateOf(false) }
+    var shareResearchAfterSave by rememberSaveable { mutableStateOf(false) }
     var pendingRestore by remember { mutableStateOf<Pair<ByteArray, BackupPreview>?>(null) }
     var selectedCategory by rememberSaveable { mutableStateOf<SettingsCategory?>(null) }
     var activeFeedbackExpanded by rememberSaveable { mutableStateOf(false) }
@@ -193,8 +196,10 @@ fun UnifiedSettingsScreen(
     val telegramConnected = telegramAuth.step is TelegramAuthStep.Ready
 
     val researchExportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json"),
+        ActivityResultContracts.CreateDocument(ResearchDatasetPackage.MIME_TYPE),
     ) { uri ->
+        val share = shareResearchAfterSave
+        shareResearchAfterSave = false
         if (uri != null) scope.launch {
             researchBusy = true
             try {
@@ -203,11 +208,28 @@ fun UnifiedSettingsScreen(
                     context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
                         ?: error("Unable to open research export destination")
                 }
-                Toast.makeText(context, "Research file saved. Share it only if you choose.", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, "Research ZIP saved. Nothing was sent automatically.", Toast.LENGTH_LONG).show()
+                if (share && viewModel.canShareResearch()) {
+                    try {
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = ResearchDatasetPackage.MIME_TYPE
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            clipData = ClipData.newRawUri(ResearchDatasetPackage.FILE_NAME, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        // The participant selects Telegram (or another app) and its recipient.
+                        // No bot credentials, auto-send, background transfer or broad file grants.
+                        context.startActivity(Intent.createChooser(send, "Share research dataset"))
+                    } catch (_: ActivityNotFoundException) {
+                        Toast.makeText(context, "File saved. No sharing app available.", Toast.LENGTH_LONG).show()
+                    } catch (_: SecurityException) {
+                        Toast.makeText(context, "File saved. Share it from your file manager.", Toast.LENGTH_LONG).show()
+                    }
+                }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                Toast.makeText(context, "Research export failed. No automatic upload occurred.", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, "Unable to complete research export. No automatic upload occurred.", Toast.LENGTH_LONG).show()
             } finally { researchBusy = false }
         }
     }
@@ -793,10 +815,16 @@ fun UnifiedSettingsScreen(
                         }
                         if (enrolled != null) {
                             SettingsRowDivider()
-                            SettingsActionRow("Export research dataset",
-                                "Pseudonymized events, rewards, catalog and recommendation outputs. You choose the file destination.",
-                                Icons.Rounded.Download, "Export", { researchDialog = "export" },
+                            SettingsActionRow("Save research dataset",
+                                "ZIP with pseudonymized events, rewards, catalog, decisions and metrics. Not a restorable backup.",
+                                Icons.Rounded.Download, "Save", { researchDialog = "export" },
                                 enabled = !researchBusy, showSubtitle = true, subtitleMaxLines = 4)
+                            SettingsRowDivider()
+                            SettingsActionRow("Share research dataset",
+                                "Save the ZIP, then choose Telegram and the research bot or another intended recipient. Nothing is sent automatically.",
+                                Icons.Rounded.Shield, "Share", { researchDialog = "share" },
+                                enabled = !researchBusy && !state.network.offlineMode,
+                                showSubtitle = true, subtitleMaxLines = 4)
                         }
                         // Assignment is not a user-facing preference. Only QA controls are hidden;
                         // consent and export always remain visible.
@@ -832,19 +860,23 @@ fun UnifiedSettingsScreen(
             }
             if (page == SettingsCategory.DATA) {
                 item(key = "backup") {
-                        SettingsGlassSection(hazeState, "Backup & restore", "Take your preferences with you", Icons.Rounded.Backup) {
-                            SettingsToggleRow("Include listening history", "Off by default; trained model weights are never exported",
+                        SettingsGlassSection(hazeState, "Personal backup & restore", "Move your settings and library preferences to another device", Icons.Rounded.Backup) {
+                            Text("Personal .mzx backup only. Includes playlists, favorites, lyrics and supported preferences. Reimport your music sources on the new device. Audio files, Telegram login, learned weights and research identity are not included.",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                style = MaterialTheme.typography.bodySmall)
+                            SettingsRowDivider()
+                            SettingsToggleRow("Include listening history", "Off by default; includes private listening data for your own restore, not research sharing",
                                 Icons.Rounded.History, includeHistoryInBackup, { includeHistoryInBackup = it })
                             SettingsRowDivider()
                             Row(
                                 Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Button(onClick = { exportLauncher.launch("meowzix-backup.mzx") }, modifier = Modifier.weight(1f)) { Text("Export") }
+                                Button(onClick = { exportLauncher.launch("meowzix-backup.mzx") }, modifier = Modifier.weight(1f)) { Text("Back up") }
                                 OutlinedButton(
                                     onClick = { importLauncher.launch(arrayOf("application/octet-stream", "application/*", "text/*")) },
                                     modifier = Modifier.weight(1f),
-                                ) { Text("Import") }
+                                ) { Text("Restore") }
                             }
                         }
                     }
@@ -1023,20 +1055,25 @@ fun UnifiedSettingsScreen(
             title = { Text(when (action) {
                 "join" -> "Join the music recommendation study?"
                 "leave" -> "Leave the study?"
+                "share" -> "Share a research dataset?"
                 else -> "Create a research dataset?"
             }) },
             text = {
                 Text(when (action) {
                     "join" -> "This optional university research study compares ranked and generative music recommendations. You may be randomly assigned to either approach when both are available. The app stores listening events (including times, skips, completion and queue actions), coarse audio-output context, pseudonymized library metadata and recommendation outputs locally. It does not upload them. You choose whether to export and share a file. You can leave at any time; ordinary playback remains available. Exported files already shared cannot be recalled."
                     "leave" -> "This removes your study identity and local research decision log. Personal listening history remains unless you clear it separately. Files you previously exported or shared cannot be recalled."
-                    else -> "The file contains post-enrollment listening behavior, pseudonymized identifiers and metadata tokens, relative times, context, rewards and recommendation outputs. It is not anonymous: listening patterns may be identifying. The app will not send it to anyone. Choose a trusted storage destination and share it only with the intended researcher."
+                    "share" -> "The ZIP contains post-enrollment listening events, pseudonymized catalog and identifiers, relative times, context, rewards, model decisions and summary metrics. It is not anonymous. Save it to a trusted location, then choose Telegram and the intended research recipient. Your Telegram identity may be visible to the recipient. Nothing is sent until you choose and confirm in the receiving app."
+                    else -> "The ZIP contains post-enrollment listening behavior, pseudonymized identifiers and metadata tokens, relative times, context, rewards, recommendation outputs and summary metrics. It is not anonymous: listening patterns may be identifying. The app will not send it to anyone. Choose a trusted storage destination."
                 })
             },
             confirmButton = {
                 TextButton(onClick = {
                     researchDialog = null
                     when (action) {
-                        "export" -> researchExportLauncher.launch("meowzix-research.json")
+                        "export", "share" -> {
+                            shareResearchAfterSave = action == "share"
+                            researchExportLauncher.launch(ResearchDatasetPackage.FILE_NAME)
+                        }
                         else -> scope.launch {
                             researchBusy = true
                             try {
@@ -1048,7 +1085,7 @@ fun UnifiedSettingsScreen(
                             } finally { researchBusy = false }
                         }
                     }
-                }) { Text(when (action) { "join" -> "I consent and join"; "leave" -> "Leave"; else -> "Choose destination" }) }
+                }) { Text(when (action) { "join" -> "I consent and join"; "leave" -> "Leave"; "share" -> "Save and share"; else -> "Choose destination" }) }
             },
             dismissButton = { TextButton(onClick = { researchDialog = null }) { Text("Cancel") } },
         )

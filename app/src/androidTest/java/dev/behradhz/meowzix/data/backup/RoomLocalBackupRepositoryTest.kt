@@ -119,6 +119,8 @@ class RoomLocalBackupRepositoryTest {
                 completionRatio = 0.0,
                 initiatedBy = "USER",
                 playbackMode = "ORDERED",
+                outputClass = "WIRED",
+                offlineOnly = true,
             ),
         )
 
@@ -154,7 +156,9 @@ class RoomLocalBackupRepositoryTest {
         assertEquals(1, db.lyricsDao().allVersions().size)
         assertEquals("Edited", db.libraryToolsDao().metadataOverride(trackId.toString())!!.title)
         assertEquals(1, db.libraryToolsDao().allRulePlaylists().size)
-        assertEquals(1, db.historyDao().allEventsChronological().size)
+        val restoredHistory = db.historyDao().allEventsChronological().single()
+        assertEquals("WIRED", restoredHistory.outputClass)
+        assertEquals(true, restoredHistory.offlineOnly)
         assertEquals(1, feedback.snapshot(Instant.now()).size)
         assertTrue(scheduler.rebuildRequested)
     }

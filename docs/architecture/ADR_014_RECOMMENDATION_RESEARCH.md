@@ -17,9 +17,26 @@ Separate local research enrollment requires explicit consent plus Smart recommen
 
 Study state and decision records live in Android no-backup storage and are not part of portable backups. Each enrollment has a separate HMAC-SHA256 key, never exported. Track/session/playback IDs and title/artist/album tokens are pseudonymized using separate namespaces. No raw names, source IDs, chat/account IDs, filenames, URI/path, audio, artwork, precise location or device identifier. Pseudonyms link within one enrollment only, not across devices. Listening patterns can still identify people: this is **pseudonymized**, not anonymous.
 
-Settings > Data > Music recommendation study > Export research dataset requires confirmation and Android's CreateDocument picker. The participant decides where to save and whether to share it (e.g. manually attach the JSON in a private Telegram message to the researcher). There is no automatic send or access to Saved Messages, channel membership, or any participant files. Researcher's copies require a separate retention/deletion process.
+Settings > Data has two distinct exports. **Personal backup & restore** uses the existing restorable `.mzx` format, optionally including private listening history (including phase-3 coarse output/offline context when available). Music files, Telegram sessions, learned weights and research enrollment are not portable; reimport the music sources before restoring to match canonical tracks. Older history records without the optional appended context fields still restore as unknown.
 
-### Export schema v1
+**Music recommendation study** provides Save research dataset and Share research dataset. Both require confirmation and Android's CreateDocument picker; sharing then opens the Android Share Sheet with a read grant to that one saved ZIP. The participant selects Telegram and the research bot/recipient manually and confirms in the receiving app. No bot token, direct send, automatic upload, background transfer or access to other files. Telegram identity may be visible to the bot operator. Offline mode disables the share action, not local saving. The user controls the saved file; withdrawal cannot recall existing copies. Bot setup, verified username, ingestion, retention and deletion of received copies are a separate future task.
+
+### ZIP transport schema v1
+
+The research file is `meowzix-research.zip`, not an importable backup. Contents:
+
+| File | Contents |
+|---|---|
+| manifest.json | Package ID, dataset/protocol/schema and participant metadata, truncation flags, per-file row counts, byte counts and SHA-256 checksums |
+| events.jsonl | Consent-scoped behavioral events |
+| tracks.jsonl | Current pseudonymized catalog snapshot |
+| rewards.jsonl | Finalized playback reward labels |
+| decisions.jsonl | Returned recommendations and model provenance, with stable decision IDs |
+| metrics.json | Session count, behavior grouped by playback mode, decision counts grouped by actual engine/version/pilot/override/surface |
+
+Each JSONL line is one record; an empty table is an empty file. The ZIP is a full **bounded** snapshot, not an incremental delivery protocol. Deduplicate overlapping exports by participant + event sequence, playback ID for rewards, track ID for catalog, and decision ID for decisions. Older logged decisions receive deterministic enrollment-scoped IDs on export. The checksums detect accidental corruption, not authenticity. Summary rates use observed finalized outcomes and are **not** attributable to an algorithm; the decision-to-playback link is still pending. No fake audio vectors or exposure data are included.
+
+### Underlying dataset schema v1
 
 | Field | Meaning |
 |---|---|

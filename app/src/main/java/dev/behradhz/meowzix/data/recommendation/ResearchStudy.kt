@@ -117,7 +117,7 @@ class ResearchStudy internal constructor(
             val current = decode(p) ?: return@withLock
             if (current != expected) return@withLock
             val secret = key(p)
-            val row = JSONObject().put("sequence_time_seconds",
+            val row = JSONObject().put("decision_id", UUID.randomUUID().toString()).put("sequence_time_seconds",
                 ((System.currentTimeMillis() - current.consentedAtMs).coerceAtLeast(0L) / 1000L))
                 .put("surface", surface)
                 .put("actual_engine", selection.arm.name)
@@ -191,9 +191,13 @@ class ResearchStudy internal constructor(
             }
             val decisionRows = JSONArray()
             if (decisions.exists()) {
-                decisions.useLines { lines -> lines.forEach { line ->
-                    // Ignore an incomplete final line after an interrupted write.
-                    runCatching { JSONObject(line) }.getOrNull()?.let { decisionRows.put(it) }
+                decisions.useLines { lines -> lines.forEachIndexed { index, line ->
+                    // Stable legacy IDs allow deduplication across overlapping full snapshots.
+                    runCatching { JSONObject(line) }.getOrNull()?.let { row ->
+                        if (!row.has("decision_id")) row.put("decision_id",
+                            token("legacy_decision", index.toString() + ":" + line))
+                        decisionRows.put(row)
+                    }
                 } }
             }
             // Derive observed reward only for finalized instances inside this export. These are
@@ -232,6 +236,10 @@ class ResearchStudy internal constructor(
                 .put("rewards", rewards).put("decisions", decisionRows)
                 .toString().toByteArray(Charsets.UTF_8)
         }
+    }
+
+    suspend fun exportPackage(): ByteArray = withContext(Dispatchers.IO) {
+        ResearchDatasetPackage.encode(exportJson())
     }
 
     companion object {

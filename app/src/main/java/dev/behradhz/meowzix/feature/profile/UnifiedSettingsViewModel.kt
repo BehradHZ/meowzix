@@ -103,7 +103,9 @@ class UnifiedSettingsViewModel @Inject constructor(
     suspend fun enrollResearch() = research.enroll()
     suspend fun withdrawResearch() = research.withdraw()
     suspend fun setResearchOverride(value: ResearchOverride) = research.setOverride(value)
-    suspend fun exportResearch(): ByteArray = research.exportJson()
+    suspend fun exportResearch(): ByteArray = research.exportPackage()
+    suspend fun canShareResearch(): Boolean = research.enrollment.first() != null &&
+        !settings.networkPlaybackSettings.first().offlineMode
 
     fun refreshAnnouncements() = launch {
         if (announcementsLoading) return@launch

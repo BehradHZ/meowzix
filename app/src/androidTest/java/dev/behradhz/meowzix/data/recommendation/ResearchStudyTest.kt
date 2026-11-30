@@ -70,6 +70,12 @@ class ResearchStudyTest {
             assertEquals(3, json.getJSONArray("events").length())
             assertEquals(1, json.getJSONArray("rewards").length())
             assertEquals(1, json.getJSONArray("decisions").length())
+            val decisionId = json.getJSONArray("decisions").getJSONObject(0).getString("decision_id")
+            val repeatExport = JSONObject(study.exportJson().toString(Charsets.UTF_8))
+            assertEquals(decisionId, repeatExport.getJSONArray("decisions").getJSONObject(0).getString("decision_id"))
+            val zip = study.exportPackage()
+            assertEquals(0x50.toByte(), zip[0])
+            assertEquals(0x4b.toByte(), zip[1])
             assertEquals("RANKER", json.getJSONArray("decisions").getJSONObject(0).getString("actual_engine"))
             assertTrue(json.getJSONArray("decisions").getJSONObject(0).getBoolean("pilot"))
             assertEquals(json.getJSONArray("events").getJSONObject(0).getString("track"),
@@ -80,6 +86,7 @@ class ResearchStudyTest {
             study.withdraw()
             assertNull(study.enrollment.first())
             assertTrue(runCatching { study.exportJson() }.isFailure)
+            assertTrue(runCatching { study.exportPackage() }.isFailure)
             assertFalse(File(directory, "decisions.ndjson").exists())
         } finally {
             prefScope.cancel()
