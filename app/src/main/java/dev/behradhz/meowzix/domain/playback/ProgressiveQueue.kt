@@ -1,6 +1,8 @@
 package dev.behradhz.meowzix.domain.playback
 
 import java.util.UUID
+import dev.behradhz.meowzix.domain.recommendation.ResearchDecisionReference
+import dev.behradhz.meowzix.domain.recommendation.ResearchOccurrence
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -32,6 +34,33 @@ enum class SmartFutureRevisionResult {
  */
 @Singleton
 class ProgressiveQueue @Inject constructor() {
+    // Only the bounded, logged recommendation prefix is attributed. Manual edits invalidate it.
+    private val researchOccurrences = mutableMapOf<UUID, ResearchOccurrence>()
+    private var pendingResearchDecision: ResearchDecisionReference? = null
+
+    @Synchronized
+    fun clearResearchAttribution() {
+        researchOccurrences.clear()
+        pendingResearchDecision = null
+    }
+
+    @Synchronized
+    fun researchOccurrence(occurrenceId: UUID?, trackId: UUID): ResearchOccurrence? {
+        if (occurrenceId == null || occurrenceId in fixedOccurrences) return null
+        return researchOccurrences[occurrenceId]?.takeIf { it.trackId == trackId }
+    }
+
+    private fun attributeFuture(decision: ResearchDecisionReference?) {
+        researchOccurrences.clear()
+        pendingResearchDecision = decision
+        if (decision == null) return
+        for (index in currentIndex + 1 until tracks.size) {
+            if (origins[index] == QueueItemOrigin.GENERATED) {
+                decision.occurrence(tracks[index].id)?.let { researchOccurrences[occurrenceIds[index]] = it }
+            }
+        }
+    }
+
     private val tracks = mutableListOf<PlayableTrack>()
     private val origins = mutableListOf<QueueItemOrigin>()
     private val occurrenceIds = mutableListOf<UUID>()
@@ -76,6 +105,7 @@ class ProgressiveQueue @Inject constructor() {
         futureOccurrenceIds: List<UUID>? = null,
     ): QueueWindowPlan {
         require(orderedTracks.isNotEmpty()) { "Progressive queue requires at least one track" }
+        clearResearchAttribution()
         // An explicit queued occurrence survives starting any other Library/Next song.
         // Only *unplayed future* manual occurrences survive a new Library context.
         // Current/history entries can never re-enter the user's pending Queue.
@@ -167,6 +197,7 @@ class ProgressiveQueue @Inject constructor() {
         requestedGroupIds: List<UUID?>? = null,
         requestedGroups: List<QueueGroup> = emptyList(),
     ): Boolean {
+        clearResearchAttribution()
         val restoredOrigins = requestedOrigins ?: QueueProvenanceRestoreHints.consume(orderedTrackIds)
         // Missing provenance must never mark all future tracks as manually queued.
         val fallbackOrigin = QueueItemOrigin.GENERATED
@@ -250,6 +281,7 @@ class ProgressiveQueue @Inject constructor() {
     fun consumeFixedOccurrence(occurrenceId: UUID?): Boolean {
         if (occurrenceId == null || !fixedOccurrences.remove(occurrenceId)) return false
         consumedFixedOccurrences += occurrenceId
+        researchOccurrences.remove(occurrenceId)
         val index = occurrenceIds.indexOf(occurrenceId)
         if (index >= 0) {
             origins[index] = QueueItemOrigin.GENERATED
@@ -471,6 +503,7 @@ class ProgressiveQueue @Inject constructor() {
         origins.add(destination, QueueItemOrigin.MANUAL)
         occurrenceIds.add(destination, occurrence)
         fixedOccurrences += occurrence
+        researchOccurrences.remove(occurrence)
         groupIds.add(destination, null)
         pruneGroups()
         if (generationEnabled) pendingGeneratedIds = pendingGeneratedIds.filterNot { it == track.id }
@@ -527,6 +560,7 @@ class ProgressiveQueue @Inject constructor() {
         origins.add(destination, QueueItemOrigin.MANUAL)
         occurrenceIds.add(destination, occurrence)
         fixedOccurrences += occurrence
+        researchOccurrences.remove(occurrence)
         groupIds.add(destination, null)
         pruneGroups()
         if (generationEnabled) pendingGeneratedIds = pendingGeneratedIds.filterNot { it == track.id }
@@ -552,7 +586,9 @@ class ProgressiveQueue @Inject constructor() {
         val removingCurrent = index == currentIndex
         val removed = tracks.removeAt(index)
         origins.removeAt(index)
-        fixedOccurrences.remove(occurrenceIds.removeAt(index))
+        val removedOccurrence = occurrenceIds.removeAt(index)
+        fixedOccurrences.remove(removedOccurrence)
+        researchOccurrences.remove(removedOccurrence)
         groupIds.removeAt(index)
         pruneGroups()
         if (tracks.none { it.id == removed.id }) trackIds.remove(removed.id)
@@ -610,6 +646,8 @@ class ProgressiveQueue @Inject constructor() {
         // destination row's lane when they omit requestedOrigin.
         val destinationOrigin = requestedOrigin ?: origins[toIndex]
         if (fromIndex == toIndex && origins[fromIndex] == destinationOrigin) return false
+        // A manually reordered Next sequence is no longer an unmodified algorithmic selection.
+        clearResearchAttribution()
         val moved = tracks.removeAt(fromIndex)
         origins.removeAt(fromIndex)
         val occurrence = occurrenceIds.removeAt(fromIndex)
@@ -632,6 +670,7 @@ class ProgressiveQueue @Inject constructor() {
     @Synchronized
     fun retainCurrentOnly(): Boolean {
         val current = tracks.getOrNull(currentIndex) ?: return false
+        clearResearchAttribution()
         val currentOccurrence = occurrenceIds[currentIndex]
         tracks.clear()
         tracks += current
@@ -679,6 +718,7 @@ class ProgressiveQueue @Inject constructor() {
         mode: PlaybackMode,
         expectedOccurrenceId: UUID? = null,
         seed: Long? = null,
+        researchDecision: ResearchDecisionReference? = null,
     ): Boolean {
         if (currentIndex != 0 || tracks.firstOrNull()?.id != expectedTrackId ||
             (sourceTrackIds != listOf(expectedTrackId) && sourceTrackIds != sourceIds) ||
@@ -695,6 +735,7 @@ class ProgressiveQueue @Inject constructor() {
             pendingIds = pendingIds,
             allowSameMode = true,
         )
+        attributeFuture(researchDecision.takeIf { mode == PlaybackMode.SMART_SHUFFLE })
         return true
     }
 
@@ -712,6 +753,7 @@ class ProgressiveQueue @Inject constructor() {
         // suggestion refresh must not rebuild it simply because the current
         // song advanced. Changing playback mode is the explicit reordering action.
         if (mode == playbackMode && !allowSameMode) return
+        clearResearchAttribution()
         val fixedTracks = tracks.take(currentIndex + 1)
         val fixedOrigins = origins.take(currentIndex + 1)
         val currentAndHistoryOccurrences = occurrenceIds.take(currentIndex + 1)
@@ -771,6 +813,7 @@ class ProgressiveQueue @Inject constructor() {
         rankedTrackIds: List<UUID>,
         expectedRevision: Long,
         windowLimit: Int = SMART_RERANK_WINDOW,
+        researchDecision: ResearchDecisionReference? = null,
     ): SmartFutureRevisionResult {
         if (playbackMode != PlaybackMode.SMART_SHUFFLE) return SmartFutureRevisionResult.NOT_SMART
         if (revision != expectedRevision) return SmartFutureRevisionResult.STALE
@@ -801,6 +844,8 @@ class ProgressiveQueue @Inject constructor() {
             origins[index] = entry.origin
             occurrenceIds[index] = entry.occurrenceId
             groupIds[index] = entry.groupId
+            researchOccurrences.remove(entry.occurrenceId)
+            researchDecision?.occurrence(entry.track.id)?.let { researchOccurrences[entry.occurrenceId] = it }
         }
         bumpRevision()
         return SmartFutureRevisionResult.APPLIED
@@ -819,6 +864,7 @@ class ProgressiveQueue @Inject constructor() {
         future: List<PlayableTrack>,
         pendingIds: List<UUID>,
         seed: Long?,
+        researchDecision: ResearchDecisionReference? = null,
     ): Boolean {
         if (currentIndex !in tracks.indices ||
             occurrenceIds[currentIndex] != expectedCurrentOccurrenceId ||
@@ -841,6 +887,7 @@ class ProgressiveQueue @Inject constructor() {
             pendingIds = pending,
             allowSameMode = true,
         )
+        attributeFuture(researchDecision.takeIf { mode == PlaybackMode.SMART_SHUFFLE })
         return true
     }
 
@@ -855,6 +902,7 @@ class ProgressiveQueue @Inject constructor() {
     @Synchronized
     fun updatePlaybackMode(mode: PlaybackMode, seed: Long? = shuffleSeed) {
         if (playbackMode != mode || shuffleSeed != seed) {
+            clearResearchAttribution()
             playbackMode = mode
             shuffleSeed = seed
             // Changing the playback mode must not promote automatic Next items into Queue.
@@ -906,7 +954,9 @@ class ProgressiveQueue @Inject constructor() {
         if (accepted.isNotEmpty()) {
             tracks.addAll(accepted)
             origins.addAll(List(accepted.size) { QueueItemOrigin.GENERATED })
-            occurrenceIds.addAll(List(accepted.size) { UUID.randomUUID() })
+            occurrenceIds.addAll(accepted.map { track -> UUID.randomUUID().also { id ->
+                pendingResearchDecision?.occurrence(track.id)?.let { researchOccurrences[id] = it }
+            } })
             groupIds.addAll(List(accepted.size) { null })
             trackIds.addAll(accepted.map { it.id })
             bumpRevision()
@@ -1089,6 +1139,7 @@ class ProgressiveQueue @Inject constructor() {
     }
 
     private fun clearLocked() {
+        clearResearchAttribution()
         val hadState = tracks.isNotEmpty() || currentIndex >= 0
         tracks.clear()
         origins.clear()

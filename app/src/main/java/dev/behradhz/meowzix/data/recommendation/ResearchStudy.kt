@@ -141,14 +141,15 @@ class ResearchStudy internal constructor(
         items: List<UUID>,
         eligibleCount: Int?,
         scores: Map<UUID, Double> = emptyMap(),
-    ): Unit = withContext(Dispatchers.IO) {
+    ): ResearchDecisionReference? = withContext(Dispatchers.IO) {
         lock.withLock {
-            if (!collectionAllowed()) return@withLock
+            if (!collectionAllowed()) return@withLock null
             val p = store.data.first()
-            val current = decode(p) ?: return@withLock
-            if (current != expected) return@withLock
+            val current = decode(p) ?: return@withLock null
+            if (current != expected) return@withLock null
             val secret = key(p)
-            val row = JSONObject().put("decision_id", UUID.randomUUID().toString()).put("sequence_time_seconds",
+            val decisionId = UUID.randomUUID()
+            val row = JSONObject().put("decision_id", decisionId.toString()).put("sequence_time_seconds",
                 ((System.currentTimeMillis() - current.consentedAtMs).coerceAtLeast(0L) / 1000L))
                 .put("surface", surface)
                 .put("actual_engine", selection.arm.name)
@@ -165,12 +166,52 @@ class ResearchStudy internal constructor(
                 .put("scores", JSONArray(items.take(MAX_DECISION_ITEMS).map { id ->
                     scores[id]?.takeIf(Double::isFinite) ?: JSONObject.NULL
                 }))
-            val bytes = (row.toString() + "\n").toByteArray(Charsets.UTF_8)
-            if (decisions.length() + bytes.size <= MAX_DECISION_BYTES) {
-                decisions.appendBytes(bytes)
-            } else {
-                store.edit { it[decisionLimitKey] = true }
+            if (!appendRecord(row)) return@withLock null
+            ResearchDecisionReference(current.participantId, decisionId,
+                items.take(MAX_DECISION_ITEMS).withIndex().associate { it.value to it.index + 1 })
+        }
+    }
+
+    // The log is shared with decisions so the existing size bound and withdrawal apply to both.
+    private suspend fun appendRecord(row: JSONObject): Boolean {
+        if (!collectionAllowed()) return false
+        val bytes = (row.toString() + "\n").toByteArray(Charsets.UTF_8)
+        if (decisions.length() + bytes.size > MAX_DECISION_BYTES) {
+            store.edit { it[decisionLimitKey] = true }
+            return false
+        }
+        // A torn final record must not consume the next valid line.
+        if (decisions.exists() && decisions.length() > 0) {
+            java.io.RandomAccessFile(decisions, "r").use { file ->
+                file.seek(file.length() - 1)
+                if (file.read() != '\n'.code) decisions.appendText("\n")
             }
+        }
+        decisions.appendBytes(bytes)
+        return true
+    }
+
+    /** A recorded PLAY_STARTED, not a queued candidate or an inferred timestamp match. */
+    suspend fun recordExposure(reference: ResearchOccurrence, queueOccurrenceId: UUID,
+        playbackId: UUID): Unit = withContext(Dispatchers.IO) {
+        lock.withLock {
+            if (!collectionAllowed()) return@withLock
+            val p = store.data.first()
+            val current = decode(p) ?: return@withLock
+            if (current.participantId != reference.participantId) return@withLock
+            val start = database.historyDao().eventsForPlayback(playbackId.toString())
+                .firstOrNull { it.type == "PLAY_STARTED" } ?: return@withLock
+            if (start.trackId != reference.trackId.toString() || start.eventSequence <= current.floor ||
+                start.occurredAtEpochMs < current.consentedAtMs ||
+                start.initiatedBy != "SMART_SHUFFLE" || start.playbackMode != "SMART_SHUFFLE") return@withLock
+            val secret = key(p)
+            appendRecord(JSONObject().put("record_kind", "exposure")
+                .put("decision_id", reference.decisionId.toString())
+                .put("rank", reference.rank)
+                .put("queue_occurrence", ResearchExperiment.pseudonym(secret, "queue_occurrence", queueOccurrenceId.toString()))
+                .put("playback", ResearchExperiment.pseudonym(secret, "playback", playbackId.toString()))
+                .put("track", ResearchExperiment.pseudonym(secret, "track", start.trackId))
+                .put("start_sequence", start.eventSequence - current.floor))
         }
     }
 
@@ -221,15 +262,44 @@ class ResearchStudy internal constructor(
                     } ?: JSONObject.NULL))
             }
             val decisionRows = JSONArray()
+            val possibleExposures = mutableListOf<JSONObject>()
+            var invalidLogRecords = 0
             if (decisions.exists()) {
                 decisions.useLines { lines -> lines.forEachIndexed { index, line ->
                     // Stable legacy IDs allow deduplication across overlapping full snapshots.
-                    runCatching { JSONObject(line) }.getOrNull()?.let { row ->
+                    val row = runCatching { JSONObject(line) }.getOrNull()
+                    if (row == null) {
+                        if (line.isNotBlank()) invalidLogRecords++
+                    } else if (row.optString("record_kind") == "exposure") {
+                        possibleExposures += row
+                    } else {
                         if (!row.has("decision_id")) row.put("decision_id",
                             token("legacy_decision", index.toString() + ":" + line))
                         decisionRows.put(row)
                     }
                 } }
+            }
+            // Never export dangling links, including when a track was deleted or the snapshot is capped.
+            val startRows = (0 until eventRows.length()).map { eventRows.getJSONObject(it) }
+                .filter { it.optString("type") == "PLAY_STARTED" }.associateBy { it.getString("playback") }
+            val decisionById = (0 until decisionRows.length()).map { decisionRows.getJSONObject(it) }
+                .associateBy { it.getString("decision_id") }
+            val exposureRows = JSONArray()
+            val seenPlaybacks = hashSetOf<String>()
+            for (row in possibleExposures) {
+                val playback = row.optString("playback")
+                val start = startRows[playback] ?: continue
+                val decision = decisionById[row.optString("decision_id")] ?: continue
+                val rank = row.optInt("rank", 0)
+                val items = decision.optJSONArray("items") ?: continue
+                if (rank !in 1..items.length() ||
+                    items.optString(rank - 1) != row.optString("track") ||
+                    start.optString("track") != row.optString("track") ||
+                    start.optLong("sequence") != row.optLong("start_sequence") ||
+                    start.optString("initiator") != "SMART_SHUFFLE" ||
+                    start.optString("playback_mode") != "SMART_SHUFFLE" ||
+                    !seenPlaybacks.add(playback)) continue
+                exposureRows.put(row)
             }
             // Derive observed reward only for finalized instances inside this export. These are
             // labels, not causal feature vectors or claims about which decision was exposed.
@@ -263,8 +333,11 @@ class ResearchStudy internal constructor(
                 .put("decision_log_best_effort", true)
                 .put("catalog_is_export_time_snapshot", true)
                 .put("decisions_are_not_playback_exposures", true)
+                .put("exposure_scope", "confirmed_smart_queue_starts")
+                .put("exposure_records_excluded", possibleExposures.size - exposureRows.length())
+                .put("invalid_log_records", invalidLogRecords)
                 .put("events", eventRows).put("catalog", catalogRows)
-                .put("rewards", rewards).put("decisions", decisionRows)
+                .put("rewards", rewards).put("decisions", decisionRows).put("exposures", exposureRows)
                 .toString().toByteArray(Charsets.UTF_8)
         }
     }

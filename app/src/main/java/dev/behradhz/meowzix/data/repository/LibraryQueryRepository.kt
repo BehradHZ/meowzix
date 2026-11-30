@@ -290,7 +290,7 @@ class LibraryQueryRepository @Inject constructor(
         val tokenClause = tokens.joinToString(" AND ") {
             """
             (
-                instr(COALESCE(NULLIF(track_search_fts.album, ''), 'unknown album'), ?) > 0
+                instr(lower(COALESCE(NULLIF(track_search_fts.album, ''), 'unknown album')), ?) > 0
                 OR instr(COALESCE(NULLIF(track_search_fts.normalizedArtist, ''), 'unknown artist'), ?) > 0
             )
             """.trimIndent()

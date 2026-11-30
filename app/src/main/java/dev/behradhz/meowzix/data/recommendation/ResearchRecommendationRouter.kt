@@ -53,22 +53,23 @@ class ResearchRecommendationRouter @Inject constructor(
     }
 
     private suspend fun record(route: Route, surface: String, items: List<UUID>, eligible: Int? = null,
-        scores: Map<UUID, Double> = emptyMap()) {
-        val enrollment = route.enrollment ?: return
-        try {
+        scores: Map<UUID, Double> = emptyMap()): ResearchDecisionReference? {
+        val enrollment = route.enrollment ?: return null
+        return try {
             study.recordDecision(enrollment, route.selection, route.version, surface, items, eligible, scores)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             // Research logging must never break ordinary playback.
+            null
         }
     }
 
     override suspend fun generate(allowedTrackIds: List<UUID>?, currentTrackId: UUID?, timeBucket: TimeBucket, seed: Long): SmartQueue {
         val (route, result) = execute { it.generate(allowedTrackIds, currentTrackId, timeBucket, seed) }
-        record(route, "smart_queue", result.trackIds, result.eligibleTrackIds.size,
+        val decision = record(route, "smart_queue", result.trackIds, result.eligibleTrackIds.size,
             result.explanations.mapValues { it.value.total })
-        return result
+        return result.copy(researchDecision = decision)
     }
 
     override suspend fun sections(currentTrackId: UUID?, seed: Long): List<RecommendationSection> {

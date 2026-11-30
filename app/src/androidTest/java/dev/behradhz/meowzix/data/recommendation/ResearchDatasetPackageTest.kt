@@ -26,7 +26,7 @@ class ResearchDatasetPackageTest {
             }
         }
         assertEquals(setOf("manifest.json", "events.jsonl", "tracks.jsonl", "rewards.jsonl",
-            "decisions.jsonl", "metrics.json"), files.keys)
+            "decisions.jsonl", "exposures.jsonl", "metrics.json"), files.keys)
         val manifest = JSONObject(files.getValue("manifest.json").toString(Charsets.UTF_8))
         assertEquals("meowzix_research", manifest.getString("data_kind"))
         assertFalse(manifest.getBoolean("restorable_backup"))
@@ -39,6 +39,7 @@ class ResearchDatasetPackageTest {
             .joinToString("") { "%02x".format(it.toInt() and 0xff) }
         assertEquals(digest, eventMeta.getString("sha256"))
         assertEquals(0, files.getValue("rewards.jsonl").size)
+        assertEquals(0, files.getValue("exposures.jsonl").size)
         val metrics = JSONObject(files.getValue("metrics.json").toString(Charsets.UTF_8))
         assertFalse(metrics.getBoolean("algorithm_attributed_outcomes_available"))
         assertEquals(1.0, metrics.getJSONObject("behavior_by_playback_mode")

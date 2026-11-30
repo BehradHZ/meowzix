@@ -8,7 +8,7 @@ Meowzix is a local-first testbed for a bachelor's research project comparing ran
 - Phases 5–7 strengthen the **ranked-list control**: acoustic features, heuristic ranker and online personalization. Embeddings (phase 8) and generative sequential modeling (phase 9) are subsequent work. Evaluation (phase 10) compares both approaches under equivalent eligibility, feedback, exploration and resource constraints.
 - `ResearchRecommendationRouter` delegates the existing `RecommendationEngine` interface to the control and optionally to a single registered `GenerativeResearchProvider`. A generator must genuinely implement recommendation, enforce the same hard eligibility/consent/source rules and report its algorithm/artifact version. No generator is registered now.
 - An enrolled installation receives a locally generated random UUID; its random low bit determines a 50/50-probability assignment. The assignment persists for the enrollment, not across uninstall/re-enrollment. Until both implementations are available, everyone uses the ranker. Failed/unavailable treatment falls back to ranker and is marked as pilot, never mislabeled generative. Do not interpret pilot outputs as randomized treatment data.
-- Only the QA override (Auto / force ranker / force generative when available) is under existing Spermer mode. Participation, withdrawal, scope, and export must remain visibly accessible in Data settings. Overrides are marked on decisions and are not valid randomized-trial observations.
+- Group display and the explicit official-bot submission action are under Spermer mode. Assignment is persistent per installation; there is no user-selectable arm switch. Participation, withdrawal and local export are visible in Data settings. Future QA overrides must be marked and excluded from randomized analysis.
 - Before actual A/B recruitment: obtain institutional/supervisor approval and define eligibility, consent wording, retention, protocol/model version freeze, stopping rule and participant-level analysis. Ensure treatment/control are comparably ready. Record actual decision-to-queue-occurrence-to-playback links before claiming causal exposure metrics. No change to arm should occur silently after the trial starts.
 
 ## Privacy and export
@@ -19,9 +19,9 @@ Study state and decision records live in Android no-backup storage and are not p
 
 Settings > Data has two distinct exports. **Personal backup & restore** uses the existing restorable `.mzx` format, optionally including private listening history (including phase-3 coarse output/offline context when available). Music files, Telegram sessions, learned weights and research enrollment are not portable; reimport the music sources before restoring to match canonical tracks. Older history records without the optional appended context fields still restore as unknown.
 
-**Music recommendation study** provides Save research dataset and Share research dataset. Both require confirmation and Android's CreateDocument picker; sharing then opens the Android Share Sheet with a read grant to that one saved ZIP. The participant selects Telegram and the research bot/recipient manually and confirms in the receiving app. No bot token, direct send, automatic upload, background transfer or access to other files. Telegram identity may be visible to the bot operator. Offline mode disables the share action, not local saving. The user controls the saved file; withdrawal cannot recall existing copies. Bot setup, verified username, ingestion, retention and deletion of received copies are a separate future task.
+**Research participation** provides visible opt-in, withdrawal and local ZIP export. Export requires confirmation and Android's CreateDocument picker, works offline and does not send anything. The separate explicit official-bot submission in Spermer mode remains available for enrolled users. The user controls the saved file; withdrawal cannot recall existing copies.
 
-### ZIP transport schema v1
+### ZIP transport schema v2
 
 The research file is `meowzix-research.zip`, not an importable backup. Contents:
 
@@ -32,11 +32,12 @@ The research file is `meowzix-research.zip`, not an importable backup. Contents:
 | tracks.jsonl | Current pseudonymized catalog snapshot |
 | rewards.jsonl | Finalized playback reward labels |
 | decisions.jsonl | Returned recommendations and model provenance, with stable decision IDs |
-| metrics.json | Session count, behavior grouped by playback mode, decision counts grouped by actual engine/version/pilot/override/surface |
+| exposures.jsonl | Confirmed generated Smart Queue playback starts linked to a decision, rank and pseudonymized queue occurrence |
+| metrics.json | Descriptive behavior grouped by playback mode, decision counts, and attributed outcomes grouped by actual engine/version/pilot/override |
 
-Each JSONL line is one record; an empty table is an empty file. The ZIP is a full **bounded** snapshot, not an incremental delivery protocol. Deduplicate overlapping exports by participant + event sequence, playback ID for rewards, track ID for catalog, and decision ID for decisions. Older logged decisions receive deterministic enrollment-scoped IDs on export. The checksums detect accidental corruption, not authenticity. Summary rates use observed finalized outcomes and are **not** attributable to an algorithm; the decision-to-playback link is still pending. No fake audio vectors or exposure data are included.
+Each JSONL line is one record; an empty table is an empty file. The ZIP is a full **bounded** snapshot, not an incremental delivery protocol. Deduplicate overlapping exports by participant + event sequence, playback ID for rewards, track ID for catalog, and decision ID for decisions. Older logged decisions receive deterministic enrollment-scoped IDs on export. The checksums detect accidental corruption, not authenticity. Descriptive rates by playback mode are not algorithm outcomes. Attributed rates use only explicitly linked Smart Queue starts with a unique matching terminal event. Decision references are in-memory and attached only after a queue mutation is accepted; no attribution is invented for restored queues, direct picks, manual moves, unlogged tails or other surfaces. Missing/invalid log entries are excluded and counted. This conservative partial coverage is not yet a causal estimate. No fabricated audio vectors or exposure data are included.
 
-### Underlying dataset schema v1
+### Underlying dataset schema v2
 
 | Field | Meaning |
 |---|---|
@@ -46,11 +47,12 @@ Each JSONL line is one record; an empty table is an empty file. The ZIP is a ful
 | catalog | Current visible-track snapshot with pseudonymous metadata tokens, duration, age in library; missing values remain null/empty |
 | rewards | Observed reward of finalized playback instances under the current reward builder |
 | decisions | Actual engine/version, pilot/fallback and QA flags, surface, ordered returned track pseudonyms, matching scores, returned/eligible counts |
+| exposures | Decision ID, rank (one-based), pseudonymous queue occurrence, playback and track, start sequence |
 | events_truncated, catalog_truncated, decision_log_limit_reached | Explicit limits; do not treat capped datasets as complete |
 | decisions_are_not_playback_exposures | A returned recommendation is not evidence that the user saw/heard it |
 | catalog_is_export_time_snapshot | Current metadata is not a causal historical feature snapshot |
 
-Current bounded export: first 20,000 post-consent events, 10,000 visible catalog rows, first 100 returned tracks/scores per decision, and 4 MiB of best-effort local decision logs. These bounds protect mobile memory/storage. A complete long-running trial needs paginated/streamed exports and reliable occurrence-level attribution; do not infer exposures or historical candidate sets by joining timestamps alone. A research export is separate from application backup. Raw learned feature vectors trained on pre-consent history are deliberately not included; derive research features offline from the consent-scoped history. Genre, release year, global popularity, user tags and track number are excluded.
+Current bounded export: first 20,000 post-consent events, 10,000 visible catalog rows, first 100 returned tracks/scores per decision, and 4 MiB of best-effort local decision logs. These bounds protect mobile memory/storage. A complete long-running trial still needs paginated/streamed exports and broader occurrence-level attribution across restarts and non-Smart-Queue surfaces; do not infer exposures or historical candidate sets by joining timestamps alone. A research export is separate from application backup. Raw learned feature vectors trained on pre-consent history are deliberately not included; derive research features offline from the consent-scoped history. Genre, release year, global popularity, user tags and track number are excluded.
 
 ## Announcements
 
@@ -69,7 +71,7 @@ The default official public channel is `@meowzix_player` (TDLib chat ID `-100609
 
 Settings > Data > Meowzix community has separate Start bot and Join channel actions. They use the already-authorized TDLib user account, require an explicit confirmation for each action, and are disabled in Offline mode. They never run on login, enrollment or startup. `@MeowzixBot` must resolve to private chat/user ID `9147657057` and a bot user type; the channel must match the pinned numeric ID and channel type. The Start action uses deep-link parameter `app`; Join verifies membership where possible and distinguishes unconfirmed membership. No admin ID or bot token is embedded.
 
-Settings > Data > Music recommendation study > Send research dataset to bot sends the existing ZIP as a private Telegram document, caption `meowzix_research_v1`, at most 19 MiB. It requires enrollment, explicit disclosure that the operator sees the sender's Telegram identity, and an online authorized session. Consent and account/session are checked again before dispatch. This is not a personal backup, and joining the community is not research enrollment. The existing save and share actions remain. The sending operation is serialized; no automatic retry or background resubmission. TDLib success/failure updates are correlated to the pending message on the original client. Timeout or interruption is not a receipt: the participant should check the bot chat before retrying. The private cache upload source is removed after a definitive result; an uncertain upload may retain its cache file for TDLib and can be removed by clearing app cache once delivery is resolved. Confirmed Telegram delivery does not mean the research bot validated or stored the dataset. The bot backend is not yet implemented.
+Settings > Discovery > Recommendation (Spermer mode) > Share data sends the existing ZIP as a private Telegram document, caption `meowzix_research_v1`, at most 19 MiB. It requires enrollment, explicit disclosure that the operator sees the sender's Telegram identity, and an online authorized session. Consent and account/session are checked again before dispatch. This is not a personal backup, and joining the community is not research enrollment. The visible local export and withdrawal actions remain. The sending operation is serialized; no automatic retry or background resubmission. TDLib success/failure updates are correlated to the pending message on the original client. Timeout or interruption is not a receipt: the participant should check the bot chat before retrying. The private cache upload source is removed after a definitive result; an uncertain upload may retain its cache file for TDLib and can be removed by clearing app cache once delivery is resolved. Confirmed Telegram delivery does not mean the research bot validated or stored the dataset. The bot backend is not yet implemented.
 
 ## Deferred work
 

@@ -12,12 +12,12 @@ import org.json.JSONObject
 object ResearchDatasetPackage {
     const val MIME_TYPE = "application/zip"
     const val FILE_NAME = "meowzix-research.zip"
-    const val PACKAGE_SCHEMA = 1
+    const val PACKAGE_SCHEMA = 2
 
     fun encode(json: ByteArray): ByteArray {
         val source = JSONObject(json.toString(Charsets.UTF_8))
         val manifest = JSONObject()
-        val arrayKeys = setOf("events", "catalog", "rewards", "decisions")
+        val arrayKeys = setOf("events", "catalog", "rewards", "decisions", "exposures")
         source.keys().forEach { key -> if (key !in arrayKeys) manifest.put(key, source.get(key)) }
         manifest.put("package_schema", PACKAGE_SCHEMA)
             .put("package_id", UUID.randomUUID().toString())
@@ -38,8 +38,8 @@ object ResearchDatasetPackage {
                     .put("rows", rows ?: JSONObject.NULL))
             }
             listOf("events" to "events.jsonl", "catalog" to "tracks.jsonl",
-                "rewards" to "rewards.jsonl", "decisions" to "decisions.jsonl").forEach { (key, name) ->
-                val rows = source.getJSONArray(key)
+                "rewards" to "rewards.jsonl", "decisions" to "decisions.jsonl", "exposures" to "exposures.jsonl").forEach { (key, name) ->
+                val rows = source.optJSONArray(key) ?: JSONArray()
                 val bytes = ByteArrayOutputStream()
                 for (index in 0 until rows.length()) {
                     bytes.write(rows.getJSONObject(index).toString().toByteArray(Charsets.UTF_8))
@@ -94,9 +94,46 @@ object ResearchDatasetPackage {
                 .put("pilot", key[2]).put("qa_override", key[3]).put("surface", key[4])
                 .put("returned_decisions", count))
         }
+        val exposures = source.optJSONArray("exposures") ?: JSONArray()
+        val decisionsById = (0 until decisions.length()).map { decisions.getJSONObject(it) }
+            .filter { it.has("decision_id") }.associateBy { it.getString("decision_id") }
+        val terminals = (0 until events.length()).map { events.getJSONObject(it) }
+            .filter { it.optString("type") in setOf("PLAY_COMPLETED", "SKIPPED_EARLY", "SKIPPED_LATE", "PLAY_STOPPED") }
+            .filter { it.has("playback") }.groupBy { it.getString("playback") }
+        val attributed = linkedMapOf<List<Any>, IntArray>()
+        val seen = hashSetOf<String>()
+        for (i in 0 until exposures.length()) {
+            val exposure = exposures.getJSONObject(i)
+            val playback = exposure.getString("playback")
+            if (!seen.add(playback)) continue
+            val decision = decisionsById[exposure.getString("decision_id")] ?: continue
+            val group = listOf(decision.getString("actual_engine"), decision.getString("engine_version"),
+                decision.getBoolean("pilot"), decision.getBoolean("qa_override"))
+            val counts = attributed.getOrPut(group) { IntArray(5) }
+            counts[0]++
+            val terminal = terminals[playback]?.singleOrNull() ?: continue
+            if (terminal.optString("track") != exposure.getString("track") ||
+                terminal.optLong("sequence") <= exposure.getLong("start_sequence")) continue
+            counts[1]++
+            when (terminal.getString("type")) {
+                "PLAY_COMPLETED" -> counts[2]++
+                "SKIPPED_EARLY" -> counts[3]++
+                "SKIPPED_LATE" -> counts[4]++
+            }
+        }
+        val attributedMetrics = JSONArray()
+        attributed.forEach { (group, count) ->
+            attributedMetrics.put(JSONObject().put("actual_engine", group[0]).put("engine_version", group[1])
+                .put("pilot", group[2]).put("qa_override", group[3]).put("exposures", count[0])
+                .put("finalized", count[1]).put("completed", count[2]).put("early_skips", count[3])
+                .put("late_skips", count[4])
+                .put("completion_rate", if (count[1] == 0) JSONObject.NULL else count[2].toDouble() / count[1])
+                .put("early_skip_rate", if (count[1] == 0) JSONObject.NULL else count[3].toDouble() / count[1]))
+        }
         return JSONObject().put("events", events.length()).put("sessions", sessions.size)
             .put("behavior_by_playback_mode", behavior).put("decision_counts", decisionCounts)
-            .put("algorithm_attributed_outcomes_available", false)
-            .put("note", "Behavior counts are not algorithm-attributed exposures; rates use observed finalized playback outcomes.")
+            .put("algorithm_attributed_outcomes_available", attributed.values.any { it[1] > 0 })
+            .put("attributed_smart_queue_outcomes", attributedMetrics)
+            .put("note", "Only confirmed smart-queue starts with matching terminal events contribute to attributed outcomes. Other behavior counts are descriptive, not causal.")
     }
 }

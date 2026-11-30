@@ -21,9 +21,21 @@ data class ResearchEngineSelection(
     val overridden: Boolean,
 )
 
+/** In-memory reference to a successfully persisted decision, never restored from backup. */
+data class ResearchDecisionReference(
+    val participantId: UUID,
+    val decisionId: UUID,
+    val ranks: Map<UUID, Int>,
+) {
+    fun occurrence(trackId: UUID): ResearchOccurrence? =
+        ranks[trackId]?.let { ResearchOccurrence(participantId, decisionId, trackId, it) }
+}
+
+data class ResearchOccurrence(val participantId: UUID, val decisionId: UUID, val trackId: UUID, val rank: Int)
+
 object ResearchExperiment {
     const val PROTOCOL = "music-recommendation-v1"
-    const val EXPORT_SCHEMA = 1
+    const val EXPORT_SCHEMA = 2
 
     // Random UUID is generated once on enrollment, independently of device/account identifiers.
     fun assignment(participantId: UUID): ResearchArm =

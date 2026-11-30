@@ -41,10 +41,11 @@ class ResearchStudyTest {
         val session = UUID.randomUUID().toString()
         val old = UUID.randomUUID().toString()
         val fresh = UUID.randomUUID().toString()
-        suspend fun event(playback: String, type: String, time: Long) {
+        suspend fun event(playback: String, type: String, time: Long, smartPlayback: Boolean = false) {
             db.historyDao().insertEvent(ListeningEventEntity(UUID.randomUUID().toString(), playback, track.toString(),
                 session, type, time, 9, 1, "MORNING", false, 1000L, 180000L, 0.95,
-                "USER", "ORDERED", outputClass = "WIRED", offlineOnly = true))
+                if (smartPlayback) "SMART_SHUFFLE" else "USER", if (smartPlayback) "SMART_SHUFFLE" else "ORDERED",
+                outputClass = "WIRED", offlineOnly = true))
         }
         try {
             db.libraryDao().upsertTrack(TrackEntity(track.toString(), "PRIVATE TITLE", "private title", "Private Artist",
@@ -77,13 +78,31 @@ class ResearchStudyTest {
             assertEquals("confirmed", study.submission.first())
             assertFalse(study.beginSubmission(enrolled))
             val selection = ResearchExperiment.select(enrolled, false)
-            study.recordDecision(enrolled, selection, "ranker-test", "smart_queue", listOf(track), 1)
+            val decision = requireNotNull(study.recordDecision(enrolled, selection, "ranker-test", "smart_queue", listOf(track), 1))
+            val reference = requireNotNull(decision.occurrence(track))
+            val occurrence = UUID.randomUUID()
+            // Manual selection and pre-consent starts cannot be attributed.
+            study.recordExposure(reference, occurrence, UUID.fromString(fresh))
+            study.recordExposure(reference, occurrence, UUID.fromString(old))
+            val smartPlayback = UUID.randomUUID()
+            event(smartPlayback.toString(), "AUTO_SELECTED", enrolled.consentedAtMs + 5, true)
+            event(smartPlayback.toString(), "PLAY_STARTED", enrolled.consentedAtMs + 6, true)
+            study.recordExposure(reference, occurrence, smartPlayback)
+            study.recordExposure(reference, occurrence, smartPlayback) // duplicate must not inflate metrics
+            event(smartPlayback.toString(), "PLAY_COMPLETED", enrolled.consentedAtMs + 7, true)
             smart.value = smart.value.copy(smartRecommendationsEnabled = false)
+            study.recordExposure(reference, occurrence, smartPlayback)
             study.recordDecision(enrolled, selection, "ranker-test", "smart_queue", listOf(track), 1)
             val exported = study.exportJson().toString(Charsets.UTF_8)
             val json = JSONObject(exported)
-            assertEquals(3, json.getJSONArray("events").length())
-            assertEquals(1, json.getJSONArray("rewards").length())
+            assertEquals(6, json.getJSONArray("events").length())
+            assertEquals(2, json.getJSONArray("rewards").length())
+            assertEquals(1, json.getJSONArray("exposures").length())
+            val exposure = json.getJSONArray("exposures").getJSONObject(0)
+            assertEquals(decision.decisionId.toString(), exposure.getString("decision_id"))
+            assertEquals(1, exposure.getInt("rank"))
+            assertFalse(exported.contains(occurrence.toString()))
+            assertFalse(exported.contains(smartPlayback.toString()))
             assertEquals(1, json.getJSONArray("decisions").length())
             val decisionId = json.getJSONArray("decisions").getJSONObject(0).getString("decision_id")
             val repeatExport = JSONObject(study.exportJson().toString(Charsets.UTF_8))

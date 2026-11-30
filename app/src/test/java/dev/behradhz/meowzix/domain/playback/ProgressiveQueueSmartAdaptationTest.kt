@@ -102,6 +102,29 @@ class ProgressiveQueueSmartAdaptationTest {
         assertEquals(QueueItemOrigin.MANUAL, restored.origins[restored.currentIndex + 1])
     }
 
+    @Test
+    fun `only committed ranked occurrences are attributed and manual actions remove attribution`() {
+        val queue = ProgressiveQueue()
+        val items = tracks(6)
+        queue.start(listOf(items[0]), 0, PlaybackMode.SMART_SHUFFLE, RepeatMode.OFF,
+            sourceIds = items.map { it.id })
+        val before = requireNotNull(queue.snapshot())
+        val decision = dev.behradhz.meowzix.domain.recommendation.ResearchDecisionReference(
+            UUID.randomUUID(), UUID.randomUUID(), mapOf(items[1].id to 1, items[3].id to 2))
+        assertTrue(queue.attachFutureToSingleTrack(items[0].id, listOf(items[1], items[2]),
+            items.map { it.id }, listOf(items[3]), PlaybackMode.SMART_SHUFFLE,
+            expectedOccurrenceId = before.occurrenceIds.first(), researchDecision = decision))
+        val after = requireNotNull(queue.snapshot())
+        assertEquals(decision.decisionId, queue.researchOccurrence(after.occurrenceIds[1], items[1].id)?.decisionId)
+        assertEquals(1, queue.researchOccurrence(after.occurrenceIds[1], items[1].id)?.rank)
+        assertEquals(null, queue.researchOccurrence(after.occurrenceIds[2], items[2].id))
+        assertEquals(null, queue.researchOccurrence(after.occurrenceIds[1], items[2].id))
+        assertTrue(queue.move(1, 1, QueueItemOrigin.MANUAL))
+        assertEquals(null, queue.researchOccurrence(after.occurrenceIds[1], items[1].id))
+        queue.clearResearchAttribution()
+        assertEquals(null, queue.researchOccurrence(after.occurrenceIds[1], items[1].id))
+    }
+
     private fun tracks(count: Int): List<PlayableTrack> = List(count) { index ->
         PlayableTrack(
             id = UUID.nameUUIDFromBytes("smart-track-$index".toByteArray()),

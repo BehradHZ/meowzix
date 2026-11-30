@@ -61,11 +61,13 @@ class AudioFeatureExtractionCoordinator @Inject constructor(
             for (source in sources) {
                 currentCoroutineContext().ensureActive()
                 val hash = try { contentHash(source) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null } ?: continue
+                if (!analysisAllowed()) return@withLock
                 libraryDao.updateContentHash(source.id, hash)
                 val existing = audioFeatureDao.compatibleVector(trackId.toString(), extractor.extractorName, extractor.extractorVersion, extractor.schemaVersion)
                 if (existing?.sourceContentHash == hash && existing.valid()) return@withLock
                 val shared = audioFeatureDao.matchingContent(hash, extractor.extractorName, extractor.extractorVersion, extractor.schemaVersion)
                 if (shared != null && shared.valid()) {
+                    if (!analysisAllowed()) return@withLock
                     audioFeatureDao.put(shared.copy(id = UUID.randomUUID().toString(), trackId = trackId.toString(),
                         sourceIdUsed = source.id, generatedAtEpochMs = System.currentTimeMillis()))
                     return@withLock
@@ -78,12 +80,17 @@ class AudioFeatureExtractionCoordinator @Inject constructor(
                 if (!resourcePolicy.mayAnalyze()) return@withLock
                 val afterHash = try { contentHash(source) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
                 if (afterHash != hash) continue
+                if (!analysisAllowed()) return@withLock
                 audioFeatureDao.put(AudioFeatureVectorEntity(vector.id.toString(), trackId.toString(), source.id,
                     vector.extractorName, vector.extractorVersion, vector.schemaVersion, vector.vectorFormat.name,
                     AudioFeatureVectorCodec.encode(vector.values), vector.generatedAt.toEpochMilli(), hash))
                 return@withLock
             }
         }
+    }
+
+    private suspend fun analysisAllowed(): Boolean = settings.recommendationPreferenceSettings.first().let {
+        it.smartRecommendationsEnabled && it.audioAnalysisEnabled
     }
 
     private suspend fun contentHash(source: TrackSourceEntity): String? {

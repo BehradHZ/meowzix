@@ -103,10 +103,7 @@ class UnifiedSettingsViewModel @Inject constructor(
     val announcements = officialAnnouncementFeed.announcements
     val announcementStatus = officialAnnouncementFeed.status
 
-    suspend fun enrollResearch() {
-        check(settings.appearanceSettings.first().spermerModeEnabled)
-        research.enroll()
-    }
+    suspend fun enrollResearch() = research.enroll()
     suspend fun withdrawResearch() = research.withdraw()
     suspend fun exportResearch(): ByteArray = research.exportPackage()
     suspend fun canShareResearch(): Boolean = research.enrollment.first() != null &&
@@ -339,7 +336,10 @@ class UnifiedSettingsViewModel @Inject constructor(
     fun setExploration(value: Int) = launch { settings.setExplorationPercent(value) }
     fun setAudioAnalysis(value: Boolean) = launch { settings.setAudioAnalysisEnabled(value) }
     fun setDiagnostics(value: Boolean) = launch { settings.setDiagnosticsVisible(value) }
-    fun setHistory(value: Boolean) = launch { settings.setListeningHistoryEnabled(value) }
+    fun setHistory(value: Boolean) = launch {
+        settings.setListeningHistoryEnabled(value)
+        if (!value) history.discardActiveTracking()
+    }
     fun setWifiOnly(value: Boolean) = launch { settings.setWifiOnlyDownloads(value) }
     fun setPrefetch(value: Boolean) = launch { settings.setPrefetchEnabled(value) }
     fun setPrefetchOnMetered(value: Boolean) = launch { settings.setPrefetchOnMetered(value) }

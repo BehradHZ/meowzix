@@ -1,5 +1,6 @@
 package dev.behradhz.meowzix.playback
 
+import dev.behradhz.meowzix.data.recommendation.ResearchStudy
 import dev.behradhz.meowzix.domain.history.ListeningProgressCounter
 import dev.behradhz.meowzix.domain.history.ListeningEventSemantics
 import dev.behradhz.meowzix.domain.history.ListeningEventType
@@ -42,6 +43,7 @@ class ResolvingPlaybackController @Inject constructor(
     private val history: ListeningHistoryRepository,
     private val settingsRepository: SettingsRepository,
     private val sleepTimer: SleepTimerManager,
+    private val research: ResearchStudy? = null,
 ) : PlaybackController, QueueRepository {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var librarySelectionJob: Job? = null
@@ -364,7 +366,7 @@ class ResolvingPlaybackController @Inject constructor(
                     PlaybackMode.ORDERED -> PlaybackInitiator.QUEUE
                 }
                 activeHistoryId = historySafely {
-                    history.startPlayback(newTrackId, initiator, playback.playbackMode).also { lastHistoryInstanceId = it }
+                    startTrackedPlayback(newTrackId, initiator, playback).also { lastHistoryInstanceId = it }
                 }
                 nextInitiator = null
             }
@@ -377,7 +379,7 @@ class ResolvingPlaybackController @Inject constructor(
                 PlaybackMode.SMART_SHUFFLE -> PlaybackInitiator.SMART_SHUFFLE
                 PlaybackMode.ORDERED -> PlaybackInitiator.QUEUE
             }
-            activeHistoryId = historySafely { history.startPlayback(newTrackId, initiator, playback.playbackMode).also { lastHistoryInstanceId = it } }
+            activeHistoryId = historySafely { startTrackedPlayback(newTrackId, initiator, playback).also { lastHistoryInstanceId = it } }
             nextInitiator = null
         }
         if (!occurrenceChanged && newTrackId == lastPlaybackState.currentTrack?.id && lastPlaybackState.status == PlaybackStatus.PLAYING) {
@@ -400,6 +402,18 @@ class ResolvingPlaybackController @Inject constructor(
         }
         if (playback.status == PlaybackStatus.ERROR) clearPendingSelection()
         lastPlaybackState = playback
+    }
+
+    private suspend fun startTrackedPlayback(trackId: UUID, initiator: PlaybackInitiator, playback: PlaybackState): UUID {
+        val id = history.startPlayback(trackId, initiator, playback.playbackMode)
+        val attribution = playback.researchOccurrence
+        val occurrence = playback.queueOccurrenceId
+        if (attribution != null && occurrence != null &&
+            initiator == PlaybackInitiator.SMART_SHUFFLE && !playback.userSelectedOccurrence) {
+            // Best-effort attribution cannot turn a successfully recorded playback into a failure.
+            historySafely { research?.recordExposure(attribution, occurrence, id) }
+        }
+        return id
     }
 
     private fun neutralizeTimerFadeForManualPlayback() {

@@ -202,13 +202,32 @@ fun UnifiedSettingsScreen(
     LaunchedEffect(selectedCategory, state.appearance.spermerModeEnabled) {
         if (selectedCategory == SettingsCategory.DISCOVERY && state.appearance.spermerModeEnabled)
             viewModel.prepareResearchAssignment()
-        else if (researchDialog == "join" || researchDialog == "send")
+        else if (researchDialog == "send")
             researchDialog = null
     }
 
     LaunchedEffect(selectedCategory, telegramConnected, state.network.offlineMode) {
         if (selectedCategory == SettingsCategory.INFORMATION && telegramConnected &&
             !state.network.offlineMode && BuildConfig.ANNOUNCEMENT_CHANNEL.isNotBlank()) viewModel.refreshAnnouncements()
+    }
+
+    val researchExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        if (uri != null) scope.launch {
+            researchBusy = true
+            try {
+                val bytes = viewModel.exportResearch()
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
+                        ?: error("Unable to open research destination")
+                }
+                Toast.makeText(context, "Research ZIP saved locally.", Toast.LENGTH_SHORT).show()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                Toast.makeText(context, "Research export failed.", Toast.LENGTH_LONG).show()
+            } finally { researchBusy = false }
+        }
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -761,6 +780,33 @@ fun UnifiedSettingsScreen(
                         }
                     }
             }
+            if (page == SettingsCategory.DATA) {
+                item(key = "research-privacy") {
+                    SettingsGlassSection(hazeState, "Research participation", "Optional music recommendation study", Icons.Rounded.Shield) {
+                        val enrolled = researchEnrollment != null
+                        SettingsActionRow(
+                            if (enrolled) "Leave research study" else "Join research study",
+                            if (enrolled) "Revoke consent and remove local research identity and logs."
+                            else "Explicit opt-in. Nothing is sent automatically.",
+                            Icons.Rounded.Shield, if (enrolled) "Leave" else "Join",
+                            { researchDialog = if (enrolled) "leave" else "join" },
+                            enabled = !researchBusy && !communityBusy && (enrolled ||
+                                (state.recommendations.smartRecommendationsEnabled && state.network.listeningHistoryEnabled)),
+                            showSubtitle = true, subtitleMaxLines = 4,
+                        )
+                        if (enrolled) {
+                            SettingsRowDivider()
+                            SettingsActionRow("Export research ZIP", "Save a pseudonymized file without Telegram or network access.",
+                                Icons.Rounded.Backup, "Export", { researchDialog = "export" },
+                                enabled = !researchBusy && !communityBusy, showSubtitle = true, subtitleMaxLines = 4)
+                            Text(if (state.recommendations.smartRecommendationsEnabled && state.network.listeningHistoryEnabled)
+                                "Research collection is enabled." else "Research collection is paused by your privacy settings.",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
             if (page == SettingsCategory.DISCOVERY && state.appearance.spermerModeEnabled) {
                 item(key = "research-study") {
                     SettingsGlassSection(hazeState, "Recommendation", "", Icons.Rounded.AutoAwesome) {
@@ -1024,13 +1070,17 @@ fun UnifiedSettingsScreen(
             onDismissRequest = { researchDialog = null },
             title = { Text(when (action) {
                 "join" -> "Participate in recommendation research?"
+                "leave" -> "Leave the research study?"
+                "export" -> "Export research ZIP?"
                 "start" -> "Start @MeowzixBot?"
                 "channel" -> "Join the official channel?"
                 else -> "Share research data?"
             }) },
             text = {
                 Text(when (action) {
-                    "join" -> "Your recommendation group is randomly assigned and cannot be changed. With your consent, listening events, pseudonymized library metadata, context and recommendation decisions are recorded locally from now on. Nothing is sent automatically. Return to Share data after listening. You can pause collection by disabling listening history or Smart recommendations and delete study data with Reset personalization."
+                    "join" -> "Your recommendation group is randomly assigned and cannot be changed. With your consent, listening events, pseudonymized library metadata, context and recommendation decisions are recorded locally from now on. Nothing is sent automatically. Return to Share data after listening. You can pause collection by disabling listening history or Smart recommendations. Leave the study or export a local ZIP in Settings > Data."
+                    "leave" -> "Your research identity and local decision log will be removed. Personal listening history stays on this device unless you delete it separately. Files already shared cannot be recalled."
+                    "export" -> "The ZIP contains post-consent behavior, pseudonymized catalog and recommendation outputs, including confirmed Smart Queue playback links. Listening patterns may identify you. You choose the destination and whether to share it. No audio or personal backup is included."
                     "start" -> "Send a start message to the official Meowzix bot using your Telegram account. This does not enroll you or send your dataset."
                     "channel" -> "Join @meowzix_player using your Telegram account."
                     else -> "Start @MeowzixBot and send the research ZIP containing post-consent listening behavior, pseudonymized catalog, context, rewards, decisions and metrics. Your Telegram identity is visible to the bot operator. The data is not anonymous and sent copies cannot be recalled. No audio or personal backup is sent."
@@ -1039,16 +1089,19 @@ fun UnifiedSettingsScreen(
             confirmButton = {
                 TextButton(onClick = {
                     researchDialog = null
-                    if (action == "join") scope.launch {
+                    if (action == "export") researchExportLauncher.launch("meowzix-research.zip")
+                    else if (action == "join" || action == "leave") scope.launch {
                         researchBusy = true
-                        try { viewModel.enrollResearch() }
+                        try { if (action == "join") viewModel.enrollResearch() else viewModel.withdrawResearch() }
                         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                         catch (_: Exception) {
-                            Toast.makeText(context, "Unable to start research participation.", Toast.LENGTH_LONG).show()
+                            Toast.makeText(context, "Unable to change research participation.", Toast.LENGTH_LONG).show()
                         } finally { researchBusy = false }
                     } else viewModel.performOfficialAction(action)
                 }) { Text(when (action) {
                     "join" -> "I consent"
+                    "leave" -> "Leave"
+                    "export" -> "Choose destination"
                     "start" -> "Start bot"
                     "channel" -> "Join channel"
                     else -> "Share data"
