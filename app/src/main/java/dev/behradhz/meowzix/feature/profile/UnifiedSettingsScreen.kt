@@ -122,6 +122,8 @@ import dev.behradhz.meowzix.domain.settings.LiveSongCardStyle
 import dev.behradhz.meowzix.domain.settings.LiveSongSideAction
 import dev.behradhz.meowzix.domain.settings.LibrarySelectionAction
 import dev.behradhz.meowzix.domain.telegram.TelegramAuthStep
+import dev.behradhz.meowzix.domain.telegram.AnnouncementKind
+import dev.behradhz.meowzix.domain.telegram.OfficialAnnouncement
 import dev.behradhz.meowzix.playback.VolumeButtonAccessibilityService
 import dev.behradhz.meowzix.ui.components.SleepTimerMenuContent
 import dev.behradhz.meowzix.ui.components.sleepTimerStatusLabel
@@ -212,8 +214,7 @@ fun UnifiedSettingsScreen(
 
     LaunchedEffect(selectedCategory, telegramConnected, state.network.offlineMode) {
         if (selectedCategory == SettingsCategory.INFORMATION && telegramConnected &&
-            !state.network.offlineMode && BuildConfig.ANNOUNCEMENT_CHANNEL.isNotBlank() &&
-            BuildConfig.ANNOUNCEMENT_CHAT_ID.isNotBlank()) viewModel.refreshAnnouncements()
+            !state.network.offlineMode && BuildConfig.ANNOUNCEMENT_CHANNEL.isNotBlank()) viewModel.refreshAnnouncements()
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -872,8 +873,7 @@ fun UnifiedSettingsScreen(
             if (page == SettingsCategory.INFORMATION) {
                 item(key = "announcements") {
                     SettingsGlassSection(hazeState, "Announcements", "News from the official public Telegram channel", Icons.Rounded.CloudDone) {
-                        val configured = BuildConfig.ANNOUNCEMENT_CHANNEL.isNotBlank() &&
-                            BuildConfig.ANNOUNCEMENT_CHAT_ID.isNotBlank()
+                        val configured = BuildConfig.ANNOUNCEMENT_CHANNEL.isNotBlank()
                         SettingsActionRow("Official news",
                             when {
                                 !configured -> "The official channel has not been configured in this build."
@@ -888,13 +888,46 @@ fun UnifiedSettingsScreen(
                             SettingsRowDivider()
                             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val release = announcement.kind == AnnouncementKind.RELEASE
+                                val update = announcement.isNewerThan(BuildConfig.VERSION_NAME)
+                                Row(verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(if (release) Icons.Rounded.Download else Icons.Rounded.CloudDone,
+                                        contentDescription = null, tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp))
+                                    Text(if (update) "New version available" else if (release) "Release" else "Announcement",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary)
+                                }
+                                if (release) {
+                                    Text("Meowzix " + announcement.version,
+                                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                }
                                 Text(java.time.Instant.ofEpochSecond(announcement.publishedEpochSeconds)
                                     .atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString(),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                // Plain text only: posts cannot execute commands, alter experiments,
-                                // launch downloads or silently change app settings.
+                                // Plain text only; a Telegram post cannot supply an executable URL.
                                 Text(announcement.text, style = MaterialTheme.typography.bodyMedium)
+                                if (update) {
+                                    Text("Installed: " + BuildConfig.VERSION_NAME,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Button(
+                                        onClick = {
+                                            try {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW,
+                                                    Uri.parse(OfficialAnnouncement.RELEASES_URL)))
+                                            } catch (_: ActivityNotFoundException) {
+                                                Toast.makeText(context, "No browser available.", Toast.LENGTH_SHORT).show()
+                                            } catch (_: SecurityException) {
+                                                Toast.makeText(context, "Unable to open official releases.", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                        enabled = !state.network.offlineMode,
+                                        modifier = Modifier.fillMaxWidth().testTag("announcement-update-" + announcement.id),
+                                    ) { Text("View official releases") }
+                                }
                             }
                         }
                     }

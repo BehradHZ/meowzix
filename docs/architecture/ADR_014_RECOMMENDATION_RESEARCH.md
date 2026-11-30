@@ -37,16 +37,23 @@ Current bounded export: first 20,000 post-consent events, 10,000 visible catalog
 
 ## Announcements
 
-Settings > Information > Announcements reads up to ten plain-text posts from one configured **public** official Telegram channel using the app's existing authorized TDLib connection. It refreshes on opening that page and manually; respects Offline mode, does not auto-join, post, download media, interpret commands, or alter research settings. The channel username must resolve to the pinned TDLib Chat ID and be a channel. There is no secondary server and no embedded bot secret. No configured channel means a disabled informational row.
+Settings > Information > Announcements reads up to ten supported text posts from the official public Telegram channel, default `@meowzix_player`, using the existing authorized TDLib connection. It refreshes on entering the page and manually; offline mode disables fetching and opening release links. It does not auto-join, post, download media, execute commands or alter research settings.
 
-Configure the official channel only after it exists:
+### Publishing format
+
+- General news: first line `#news`, followed by the body on subsequent lines. Untagged legacy text posts are also news.
+- Stable release: first line `#release #v1_1_0`, followed by the changelog. Two or three numeric version components are supported; patch defaults to zero. The installed version is compared numerically, not lexicographically. Malformed release headers and unsupported leading hashtags are ignored.
+- Only releases newer than the installed version offer an update action. This action opens the fixed official GitHub releases page, not any URL or APK supplied by a Telegram post. No automatic download or installation is performed. A channel release announcement alone does not prove that the corresponding GitHub release exists; the publisher should publish GitHub first.
+- Text is inert and bounded; other message types are outside this slice.
+
+The public username is configured by default. For production, independently verify and set the numeric TDLib chat ID through Gradle or CI:
 
 ```properties
-MEOWZIX_ANNOUNCEMENT_CHANNEL=actual_public_username
-MEOWZIX_ANNOUNCEMENT_CHAT_ID=actual_negative_tdlib_chat_id
+MEOWZIX_ANNOUNCEMENT_CHANNEL=meowzix_player
+MEOWZIX_ANNOUNCEMENT_CHAT_ID=<verified negative TDLib chat ID>
 ```
 
-Use Gradle properties or corresponding CI environment values; both are public identifiers. Changing the official channel requires a new trusted app build. Users must already have connected Telegram. No push notifications or unauthenticated reader are claimed.
+Without a numeric build-time pin, first authenticated Telegram resolution of the configured username is trusted and its channel ID is stored locally. Subsequent mismatches fail closed. This trust-on-first-use mode cannot verify ownership at first contact; an independently verified build-time numeric pin takes precedence and is preferred for production. The resolved chat must be a channel. No bot secret or secondary server. Users must already have connected Telegram. No push notifications or unauthenticated reader are claimed.
 
 ## Verification
 

@@ -151,8 +151,6 @@ sealed interface TelegramSendEnqueueResult {
     data class AlreadyInChat(val targetTitle: String?) : TelegramSendEnqueueResult
 }
 
-data class TelegramAnnouncement(val id: Long, val text: String, val publishedEpochSeconds: Long)
-
 interface TelegramRepository {
     /** Read-only official public channel; no chat joining, posting or music import. */
     suspend fun officialAnnouncements(): List<TelegramAnnouncement> = emptyList()
