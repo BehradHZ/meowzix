@@ -63,14 +63,21 @@ Settings > Information > Announcements reads up to ten supported text posts from
 - Only releases newer than the installed version offer an update action. This action opens the fixed official GitHub releases page, not any URL or APK supplied by a Telegram post. No automatic download or installation is performed. A channel release announcement alone does not prove that the corresponding GitHub release exists; the publisher should publish GitHub first.
 - Text is inert and bounded; other message types are outside this slice.
 
-The public username is configured by default. For production, independently verify and set the numeric TDLib chat ID through Gradle or CI:
+The default official public channel is `@meowzix_player` (TDLib chat ID `-1006097118396`, confirmed via Bot API by the maintainer). The username must resolve to that numeric ID and a channel. The existing Gradle/CI configuration can override both for a trusted test build; a missing or invalid numeric ID fails closed. No trust-on-first-use fallback remains.
 
-```properties
-MEOWZIX_ANNOUNCEMENT_CHANNEL=meowzix_player
-MEOWZIX_ANNOUNCEMENT_CHAT_ID=<verified negative TDLib chat ID>
-```
+## Official Telegram community and research transport
 
-Without a numeric build-time pin, first authenticated Telegram resolution of the configured username is trusted and its channel ID is stored locally. Subsequent mismatches fail closed. This trust-on-first-use mode cannot verify ownership at first contact; an independently verified build-time numeric pin takes precedence and is preferred for production. The resolved chat must be a channel. No bot secret or secondary server. Users must already have connected Telegram. No push notifications or unauthenticated reader are claimed.
+Settings > Data > Meowzix community has separate Start bot and Join channel actions. They use the already-authorized TDLib user account, require an explicit confirmation for each action, and are disabled in Offline mode. They never run on login, enrollment or startup. `@MeowzixBot` must resolve to private chat/user ID `9147657057` and a bot user type; the channel must match the pinned numeric ID and channel type. The Start action uses deep-link parameter `app`; Join verifies membership where possible and distinguishes unconfirmed membership. No admin ID or bot token is embedded.
+
+Settings > Data > Music recommendation study > Send research dataset to bot sends the existing ZIP as a private Telegram document, caption `meowzix_research_v1`, at most 19 MiB. It requires enrollment, explicit disclosure that the operator sees the sender's Telegram identity, and an online authorized session. Consent and account/session are checked again before dispatch. This is not a personal backup, and joining the community is not research enrollment. The existing save and share actions remain. The sending operation is serialized; no automatic retry or background resubmission. TDLib success/failure updates are correlated to the pending message on the original client. Timeout or interruption is not a receipt: the participant should check the bot chat before retrying. The private cache upload source is removed after a definitive result; an uncertain upload may retain its cache file for TDLib and can be removed by clearing app cache once delivery is resolved. Confirmed Telegram delivery does not mean the research bot validated or stored the dataset. The bot backend is not yet implemented.
+
+## Deferred work
+
+- Feedback Hub, bug reports, feature requests, and research questionnaires/session ratings.
+- Typed announcements beyond news/releases: polls, feature spotlight, research campaigns, promotions and important notices; persistent inbox/read state and home bell.
+- Bot backend: start/help flows, dataset ingestion, strict ZIP/schema/checksum validation and deduplication, durable receipt IDs, admin authorization and metrics, participant deletion/retention workflow. Keep the token server-side.
+- Research validity: decision-to-queue-to-playback attribution, complete candidate sets and causal feature snapshots, incremental/paginated exports, dataset loader/validator, pilot separation and actual A/B readiness.
+- Recommendation roadmap: acoustic features, ranker/baseline and online learning evaluation, embeddings, genuine generative sequence model, comparative evaluation.
 
 ## Verification
 

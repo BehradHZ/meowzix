@@ -54,7 +54,7 @@ android {
         buildConfigField("String", "ANNOUNCEMENT_CHANNEL", providers.gradleProperty("MEOWZIX_ANNOUNCEMENT_CHANNEL")
             .orElse(providers.environmentVariable("MEOWZIX_ANNOUNCEMENT_CHANNEL")).getOrElse("meowzix_player").asBuildConfigString())
         buildConfigField("String", "ANNOUNCEMENT_CHAT_ID", providers.gradleProperty("MEOWZIX_ANNOUNCEMENT_CHAT_ID")
-            .orElse(providers.environmentVariable("MEOWZIX_ANNOUNCEMENT_CHAT_ID")).getOrElse("").asBuildConfigString())
+            .orElse(providers.environmentVariable("MEOWZIX_ANNOUNCEMENT_CHAT_ID")).getOrElse("-1006097118396").asBuildConfigString())
     }
 
     signingConfigs {

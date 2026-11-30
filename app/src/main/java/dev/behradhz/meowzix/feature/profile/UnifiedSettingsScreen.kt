@@ -153,6 +153,9 @@ fun UnifiedSettingsScreen(
     val sleepTimer by viewModel.sleepTimerState.collectAsStateWithLifecycle()
     val hasCurrentTrack by viewModel.hasCurrentTrack.collectAsStateWithLifecycle()
     val researchEnrollment by viewModel.researchEnrollment.collectAsStateWithLifecycle()
+    val communityBusy by viewModel.communityBusy.collectAsStateWithLifecycle()
+    val communityStatus by viewModel.communityStatus.collectAsStateWithLifecycle()
+    val researchDeliveryStatus by viewModel.researchDeliveryStatus.collectAsStateWithLifecycle()
     val announcements by viewModel.announcements.collectAsStateWithLifecycle()
     val announcementStatus by viewModel.announcementStatus.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -790,6 +793,27 @@ fun UnifiedSettingsScreen(
                     }
             }
             if (page == SettingsCategory.DATA) {
+                item(key = "official-community") {
+                    SettingsGlassSection(hazeState, "Meowzix community",
+                        "Connect using your signed-in Telegram account", Icons.Rounded.CloudDone) {
+                        SettingsActionRow("Start official bot", "@MeowzixBot",
+                            Icons.Rounded.CloudDone, "Start", { researchDialog = "start" },
+                            enabled = telegramConnected && !state.network.offlineMode && !communityBusy,
+                            showSubtitle = true)
+                        SettingsRowDivider()
+                        SettingsActionRow("Join official channel", "@meowzix_player",
+                            Icons.Rounded.CloudDone, "Join", { researchDialog = "channel" },
+                            enabled = telegramConnected && !state.network.offlineMode && !communityBusy,
+                            showSubtitle = true)
+                        if (!telegramConnected || state.network.offlineMode || communityStatus.isNotBlank()) {
+                            Text(when {
+                                !telegramConnected -> "Connect Telegram first."
+                                state.network.offlineMode -> "Offline mode is enabled."
+                                else -> communityStatus
+                            }, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
                 item(key = "research-study") {
                     SettingsGlassSection(hazeState, "Music recommendation study",
                         "Optional participation and manual research export", Icons.Rounded.Shield) {
@@ -819,6 +843,16 @@ fun UnifiedSettingsScreen(
                                 "ZIP with pseudonymized events, rewards, catalog, decisions and metrics. Not a restorable backup.",
                                 Icons.Rounded.Download, "Save", { researchDialog = "export" },
                                 enabled = !researchBusy, showSubtitle = true, subtitleMaxLines = 4)
+                            SettingsRowDivider()
+                            SettingsActionRow("Send research dataset to bot",
+                                "Send the research ZIP directly to @MeowzixBot using your Telegram account.",
+                                Icons.Rounded.CloudDone, "Send", { researchDialog = "send" },
+                                enabled = !researchBusy && !communityBusy && telegramConnected && !state.network.offlineMode,
+                                showSubtitle = true, subtitleMaxLines = 4)
+                            if (researchDeliveryStatus.isNotBlank()) {
+                                Text(researchDeliveryStatus, modifier = Modifier.padding(12.dp),
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
                             SettingsRowDivider()
                             SettingsActionRow("Share research dataset",
                                 "Save the ZIP, then choose Telegram and the research bot or another intended recipient. Nothing is sent automatically.",
@@ -1056,12 +1090,18 @@ fun UnifiedSettingsScreen(
                 "join" -> "Join the music recommendation study?"
                 "leave" -> "Leave the study?"
                 "share" -> "Share a research dataset?"
+                "start" -> "Start @MeowzixBot?"
+                "channel" -> "Join the official channel?"
+                "send" -> "Send research dataset to @MeowzixBot?"
                 else -> "Create a research dataset?"
             }) },
             text = {
                 Text(when (action) {
                     "join" -> "This optional university research study compares ranked and generative music recommendations. You may be randomly assigned to either approach when both are available. The app stores listening events (including times, skips, completion and queue actions), coarse audio-output context, pseudonymized library metadata and recommendation outputs locally. It does not upload them. You choose whether to export and share a file. You can leave at any time; ordinary playback remains available. Exported files already shared cannot be recalled."
                     "leave" -> "This removes your study identity and local research decision log. Personal listening history remains unless you clear it separately. Files you previously exported or shared cannot be recalled."
+                    "start" -> "Send a start message to the official Meowzix bot using your Telegram account. This does not join the research study or send your dataset."
+                    "channel" -> "Join @meowzix_player using your Telegram account. This changes your Telegram channel membership, not your research participation."
+                    "send" -> "Send the ZIP of post-enrollment listening events, pseudonymized catalog, context, rewards, recommendation decisions and metrics directly to @MeowzixBot. Your Telegram account identity will be visible to the bot operator. The data is not anonymous and sent copies cannot be recalled by withdrawing from the study. No personal backup or audio is sent."
                     "share" -> "The ZIP contains post-enrollment listening events, pseudonymized catalog and identifiers, relative times, context, rewards, model decisions and summary metrics. It is not anonymous. Save it to a trusted location, then choose Telegram and the intended research recipient. Your Telegram identity may be visible to the recipient. Nothing is sent until you choose and confirm in the receiving app."
                     else -> "The ZIP contains post-enrollment listening behavior, pseudonymized identifiers and metadata tokens, relative times, context, rewards, recommendation outputs and summary metrics. It is not anonymous: listening patterns may be identifying. The app will not send it to anyone. Choose a trusted storage destination."
                 })
@@ -1070,6 +1110,7 @@ fun UnifiedSettingsScreen(
                 TextButton(onClick = {
                     researchDialog = null
                     when (action) {
+                        "start", "channel", "send" -> viewModel.performOfficialAction(action)
                         "export", "share" -> {
                             shareResearchAfterSave = action == "share"
                             researchExportLauncher.launch(ResearchDatasetPackage.FILE_NAME)
@@ -1085,7 +1126,7 @@ fun UnifiedSettingsScreen(
                             } finally { researchBusy = false }
                         }
                     }
-                }) { Text(when (action) { "join" -> "I consent and join"; "leave" -> "Leave"; "share" -> "Save and share"; else -> "Choose destination" }) }
+                }) { Text(when (action) { "join" -> "I consent and join"; "leave" -> "Leave"; "share" -> "Save and share"; "start" -> "Start bot"; "channel" -> "Join channel"; "send" -> "Send ZIP"; else -> "Choose destination" }) }
             },
             dismissButton = { TextButton(onClick = { researchDialog = null }) { Text("Cancel") } },
         )

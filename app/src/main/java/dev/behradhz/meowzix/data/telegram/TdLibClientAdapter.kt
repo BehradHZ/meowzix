@@ -30,6 +30,8 @@ class TdLibClientAdapter {
      */
     val updates: Flow<TdApi.Object> = globalUpdateChannel.asSharedFlow()
     val failures: Flow<Throwable> = globalFailureChannel.asSharedFlow()
+    private val officialUpdates = MutableSharedFlow<TdApi.Object>(extraBufferCapacity = 64)
+    internal val officialMessageUpdates: Flow<TdApi.Object> = officialUpdates.asSharedFlow()
     val chatFolders: StateFlow<List<TdApi.ChatFolderInfo>> = globalChatFolders.asStateFlow()
     val chatFolderRevision: Long get() = globalChatFolderRevision.get()
     private val _authorizationStates = MutableStateFlow<TdApi.AuthorizationState?>(null)
@@ -47,6 +49,9 @@ class TdLibClientAdapter {
         Client.setLogMessageHandler(0, null)
         client = Client.create(
             { update ->
+                if (update is TdApi.UpdateMessageSendSucceeded || update is TdApi.UpdateMessageSendFailed) {
+                    officialUpdates.tryEmit(update)
+                }
                 if (update is TdApi.UpdateFile) {
                     fileStates.publish(update.file)
                 }
@@ -79,6 +84,14 @@ class TdLibClientAdapter {
         synchronized(Companion) {
             activeInstance = this
         }
+    }
+
+    /** Explicit official actions must not transparently follow a replacement account/client. */
+    internal suspend fun <R : TdApi.Object> sendBound(function: TdApi.Function<R>): R {
+        check(activeInstance === this && authorizationStates.value is TdApi.AuthorizationStateReady) {
+            "Telegram session changed."
+        }
+        return sendDirect(function)
     }
 
     suspend fun <R : TdApi.Object> send(function: TdApi.Function<R>): R {

@@ -91,6 +91,7 @@ class UnifiedSettingsViewModel @Inject constructor(
     private val audioVisualizerRepository: AudioVisualizerRepository,
     private val sleepTimer: SleepTimerManager,
     private val research: ResearchStudy,
+    private val officialCommunity: dev.behradhz.meowzix.data.telegram.OfficialCommunityRepository,
     library: MusicLibraryRepository,
 ) : ViewModel() {
     val researchEnrollment = research.enrollment.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -106,6 +107,55 @@ class UnifiedSettingsViewModel @Inject constructor(
     suspend fun exportResearch(): ByteArray = research.exportPackage()
     suspend fun canShareResearch(): Boolean = research.enrollment.first() != null &&
         !settings.networkPlaybackSettings.first().offlineMode
+
+    private val _communityBusy = MutableStateFlow(false)
+    val communityBusy = _communityBusy.asStateFlow()
+    private val _communityStatus = MutableStateFlow("")
+    val communityStatus = _communityStatus.asStateFlow()
+    private val _researchDeliveryStatus = MutableStateFlow("")
+    val researchDeliveryStatus = _researchDeliveryStatus.asStateFlow()
+
+    fun performOfficialAction(action: String) = launch {
+        if (_communityBusy.value) return@launch
+        _communityBusy.value = true
+        val status = if (action == "send") _researchDeliveryStatus else _communityStatus
+        status.value = if (action == "send") "Preparing and sending research ZIP…" else "Connecting…"
+        try {
+            check(!settings.networkPlaybackSettings.first().offlineMode)
+            check(telegram.authState.value.step is dev.behradhz.meowzix.domain.telegram.TelegramAuthStep.Ready)
+            when (action) {
+                "start" -> status.value = deliveryLabel(officialCommunity.startBot(), "Bot start message sent to Telegram.")
+                "channel" -> status.value = if (officialCommunity.joinChannel()) "Channel membership confirmed."
+                    else "Join requested; membership not yet confirmed."
+                "send" -> {
+                    val enrollment = requireNotNull(research.enrollment.first())
+                    val delivery = officialCommunity.sendResearch(prepare = { research.exportPackage() }) {
+                        research.enrollment.first() == enrollment &&
+                            !settings.networkPlaybackSettings.first().offlineMode
+                    }
+                    status.value = deliveryLabel(delivery, "ZIP sent to @MeowzixBot. Researcher receipt not yet available.")
+                }
+                else -> error("Unknown official action")
+            }
+        } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+            status.value = "Telegram request timed out. Check the bot or channel before trying again."
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            status.value = "Interrupted. Check Telegram before trying again."
+            throw cancelled
+        } catch (_: Exception) {
+            status.value = "Could not complete the request. Check connection, identity and Telegram before retrying."
+        } finally {
+            _communityBusy.value = false
+        }
+    }
+
+    private fun deliveryLabel(delivery: dev.behradhz.meowzix.domain.telegram.OfficialDelivery, confirmed: String): String =
+        when (delivery) {
+            dev.behradhz.meowzix.domain.telegram.OfficialDelivery.CONFIRMED -> confirmed
+            dev.behradhz.meowzix.domain.telegram.OfficialDelivery.REJECTED -> "Telegram rejected the message. Check the bot chat."
+            dev.behradhz.meowzix.domain.telegram.OfficialDelivery.UNKNOWN ->
+                "Delivery not confirmed. Check the bot chat before retrying to avoid duplicates."
+        }
 
     fun refreshAnnouncements() = launch {
         if (announcementsLoading) return@launch

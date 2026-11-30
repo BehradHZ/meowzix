@@ -108,14 +108,11 @@ class TdLibTelegramRepository @Inject constructor(
         startClient()
     }
 
-    private val announcementIdentityLock = Any()
-
     override suspend fun officialAnnouncements(): List<dev.behradhz.meowzix.domain.telegram.TelegramAnnouncement> {
         val username = BuildConfig.ANNOUNCEMENT_CHANNEL.trim().removePrefix("@")
-        val configuredId = BuildConfig.ANNOUNCEMENT_CHAT_ID.trim()
-        val pinnedId = configuredId.toLongOrNull()
-        require(username.matches(Regex("[A-Za-z0-9_]{5,32}")) &&
-            (configuredId.isEmpty() || (pinnedId != null && pinnedId < 0L))) {
+        val pinnedId = BuildConfig.ANNOUNCEMENT_CHAT_ID.trim().toLongOrNull()
+            ?: error("Official announcement channel is not configured.")
+        require(username.matches(Regex("[A-Za-z0-9_]{5,32}")) && pinnedId < 0L) {
             "Official announcement channel is not configured."
         }
         check(authState.value.step is TelegramAuthStep.Ready) { "Connect Telegram to read announcements." }
@@ -123,24 +120,8 @@ class TdLibTelegramRepository @Inject constructor(
         return withTimeout(15_000L) {
             val chat = activeClient.send(TdApi.SearchPublicChat(username))
             val type = chat.type as? TdApi.ChatTypeSupergroup
-            check(chat.id < 0L && type?.isChannel == true) { "Official channel identity did not match." }
-            if (pinnedId != null) {
-                check(chat.id == pinnedId) { "Official channel identity did not match." }
-            } else {
-                // Trust on first authenticated Telegram resolution, then pin for this installation.
-                // A build-time numeric pin takes precedence once independently confirmed.
-                kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    synchronized(announcementIdentityLock) {
-                        val prefs = context.getSharedPreferences("official_announcement_identity", Context.MODE_PRIVATE)
-                        val key = "channel_" + username.lowercase(Locale.ROOT)
-                        val saved = prefs.getLong(key, 0L)
-                        check(saved == 0L || saved == chat.id) { "Official channel identity changed." }
-                        if (saved == 0L) check(prefs.edit().putLong(key, chat.id).commit()) {
-                            "Unable to remember official channel identity."
-                        }
-                    }
-                }
-            }
+            check(dev.behradhz.meowzix.domain.telegram.OfficialCommunity.matchesChannel(
+                pinnedId, chat.id, type?.isChannel == true)) { "Official channel identity did not match." }
             val messages = activeClient.send(TdApi.GetChatHistory(chat.id, 0L, 0, 50, false))
             messages.messages.asSequence().filter { it.chatId == chat.id }.mapNotNull { message ->
                 val content = message.content as? TdApi.MessageText ?: return@mapNotNull null
