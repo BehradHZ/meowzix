@@ -67,9 +67,7 @@ fun nextOfficialBanner(
     announcements: List<TelegramAnnouncement>,
     channel: String,
     dismissed: Set<String>,
-    installedVersion: String,
 ): TelegramAnnouncement? = announcements.asSequence()
     .filter { it.dismissalKey(channel) !in dismissed }
-    .filter { it.kind == AnnouncementKind.NEWS || it.isNewerThan(installedVersion) }
     .sortedWith(compareByDescending<TelegramAnnouncement> { it.publishedEpochSeconds }.thenByDescending { it.id })
     .firstOrNull()

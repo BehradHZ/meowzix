@@ -19,7 +19,6 @@ import dev.behradhz.meowzix.domain.playback.PlaybackMode
 import dev.behradhz.meowzix.domain.playback.RepeatMode
 import dev.behradhz.meowzix.playback.SleepTimerManager
 import dev.behradhz.meowzix.data.recommendation.ResearchStudy
-import dev.behradhz.meowzix.domain.telegram.TelegramAnnouncement
 import dev.behradhz.meowzix.domain.recommendation.RecommendationFeedbackAction
 import dev.behradhz.meowzix.domain.recommendation.RecommendationFeedbackRepository
 import dev.behradhz.meowzix.domain.settings.AppearanceSettings
@@ -91,6 +90,7 @@ class UnifiedSettingsViewModel @Inject constructor(
     private val sleepTimer: SleepTimerManager,
     private val research: ResearchStudy,
     private val officialCommunity: dev.behradhz.meowzix.data.telegram.OfficialCommunityRepository,
+    private val officialAnnouncementFeed: dev.behradhz.meowzix.data.telegram.OfficialAnnouncementFeed,
     library: MusicLibraryRepository,
 ) : ViewModel() {
     val researchEnrollment = research.enrollment.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -100,11 +100,8 @@ class UnifiedSettingsViewModel @Inject constructor(
     fun prepareResearchAssignment() = launch {
         if (settings.appearanceSettings.first().spermerModeEnabled) research.prepareAssignment()
     }
-    private val _announcements = MutableStateFlow<List<TelegramAnnouncement>>(emptyList())
-    val announcements = _announcements.asStateFlow()
-    private val _announcementStatus = MutableStateFlow("Check for news from the official Telegram channel.")
-    val announcementStatus = _announcementStatus.asStateFlow()
-    private var announcementsLoading = false
+    val announcements = officialAnnouncementFeed.announcements
+    val announcementStatus = officialAnnouncementFeed.status
 
     suspend fun enrollResearch() {
         check(settings.appearanceSettings.first().spermerModeEnabled)
@@ -172,25 +169,7 @@ class UnifiedSettingsViewModel @Inject constructor(
                 "Delivery not confirmed. Check the bot chat before retrying to avoid duplicates."
         }
 
-    fun refreshAnnouncements() = launch {
-        if (announcementsLoading) return@launch
-        if (settings.networkPlaybackSettings.first().offlineMode) {
-            _announcementStatus.value = "Offline mode is enabled."
-            return@launch
-        }
-        announcementsLoading = true
-        _announcementStatus.value = "Loading announcements…"
-        try {
-            _announcements.value = telegram.officialAnnouncements()
-            _announcementStatus.value = if (_announcements.value.isEmpty()) "No announcements yet." else "Official channel announcements"
-        } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
-            _announcementStatus.value = "Telegram did not respond. Try again."
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            _announcementStatus.value = "Official channel unavailable. Check Telegram connection and app configuration."
-        } finally { announcementsLoading = false }
-    }
+    fun refreshAnnouncements() = launch { officialAnnouncementFeed.refresh(force = true) }
 
     val state = combine(
         settings.appearanceSettings,

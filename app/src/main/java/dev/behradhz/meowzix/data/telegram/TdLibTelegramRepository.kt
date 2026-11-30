@@ -122,12 +122,34 @@ class TdLibTelegramRepository @Inject constructor(
             val type = chat.type as? TdApi.ChatTypeSupergroup
             check(dev.behradhz.meowzix.domain.telegram.OfficialCommunity.matchesChannel(
                 pinnedId, chat.id, type?.isChannel == true)) { "Official channel identity did not match." }
-            val messages = activeClient.send(TdApi.GetChatHistory(chat.id, 0L, 0, 50, false))
-            messages.messages.asSequence().filter { it.chatId == chat.id }.mapNotNull { message ->
-                val content = message.content as? TdApi.MessageText ?: return@mapNotNull null
-                dev.behradhz.meowzix.domain.telegram.OfficialAnnouncement.parse(
-                    message.id, content.text.text, message.date.toLong())
-            }.distinctBy { it.id }.sortedByDescending { it.id }.take(10).toList()
+            val seen = mutableSetOf<Long>()
+            val announcements = mutableListOf<dev.behradhz.meowzix.domain.telegram.TelegramAnnouncement>()
+            var cursor = 0L
+            // TDLib may return fewer messages than requested; continue across short pages.
+            for (page in 0 until 8) {
+                val messages = activeClient.send(TdApi.GetChatHistory(chat.id, cursor, 0, 50, false))
+                val rows = messages.messages.filter { it.chatId == chat.id && seen.add(it.id) }
+                if (rows.isEmpty()) break
+                rows.forEach { message ->
+                    val raw = when (val content = message.content) {
+                        is TdApi.MessageText -> content.text.text
+                        is TdApi.MessagePhoto -> content.caption.text
+                        is TdApi.MessageVideo -> content.caption.text
+                        is TdApi.MessageDocument -> content.caption.text
+                        else -> null
+                    }
+                    if (raw != null) dev.behradhz.meowzix.domain.telegram.OfficialAnnouncement.parse(
+                        message.id, raw, message.date.toLong())?.let(announcements::add)
+                }
+                if (announcements.size >= 10 || seen.size >= 50) break
+                val next = rows.minOf { it.id }
+                if (cursor != 0L && next >= cursor) break
+                cursor = next
+            }
+            check(client === activeClient && authState.value.step is TelegramAuthStep.Ready) {
+                "Telegram session changed while reading announcements."
+            }
+            announcements.sortedByDescending { it.id }.take(10)
         }
     }
 

@@ -4,6 +4,7 @@ import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 
 import androidx.compose.animation.Crossfade
@@ -127,10 +128,18 @@ fun HomeRoute(
     val announcementViewModel: HomeAnnouncementViewModel = hiltViewModel()
     val announcement by announcementViewModel.banner.collectAsStateWithLifecycle(initialValue = null)
     val announcementsOffline by announcementViewModel.offline.collectAsStateWithLifecycle(initialValue = true)
+    val announcementConnectionReady by announcementViewModel.connected.collectAsStateWithLifecycle(initialValue = false)
     var openedAnnouncement by remember { mutableStateOf<TelegramAnnouncement?>(null) }
-    LaunchedEffect(isActive, isTelegramConnected, announcementsOffline, foregroundSessionId) {
-        if (isActive && isTelegramConnected && !announcementsOffline)
-            announcementViewModel.refresh(foregroundSessionId)
+    val announcementLifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(isActive, announcementConnectionReady, announcementsOffline, foregroundSessionId, announcementLifecycle) {
+        if (isActive && announcementConnectionReady && !announcementsOffline) {
+            announcementLifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    announcementViewModel.refresh()
+                    kotlinx.coroutines.delay(30_000L)
+                }
+            }
+        }
     }
     // Always derive access from the OS permission rather than the previous
     // first-launch choice. A denied permission must not dismiss Home onboarding.
