@@ -1,6 +1,11 @@
 package dev.behradhz.meowzix.feature.home
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import android.content.pm.PackageManager
+import dev.behradhz.meowzix.BuildConfig
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -365,13 +370,24 @@ fun HomeRoute(
                     },
                 )
             } else visibleAnnouncement?.let { news ->
+                val releaseUrl = news.updateReleaseUrl(BuildConfig.VERSION_NAME)
                 HomeGlassBanner(
                     hazeState = headerHazeState,
                     modifier = Modifier.fillMaxWidth().padding(start = 18.dp, top = 8.dp, end = 18.dp, bottom = 4.dp),
                     title = if (news.version != null) "Meowzix "+news.version else "Announcement",
                     subtitle = news.text,
                     tag = "home-official-announcement",
-                    onOpen = { openedAnnouncement = news },
+                    accent = MaterialTheme.colorScheme.primary,
+                    onOpen = {
+                        if (releaseUrl == null) openedAnnouncement = news
+                        else try {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(releaseUrl)))
+                        } catch (_: ActivityNotFoundException) {
+                            Toast.makeText(context, "No browser available.", Toast.LENGTH_SHORT).show()
+                        } catch (_: SecurityException) {
+                            Toast.makeText(context, "Unable to open official release.", Toast.LENGTH_SHORT).show()
+                        }
+                    },
                     onDismiss = { announcementViewModel.dismiss(news) },
                     leading = { Icon(Icons.Rounded.Notifications, contentDescription = null, modifier = Modifier.size(22.dp)) },
                 )
@@ -409,6 +425,7 @@ private fun HomeTelegramConnectBanner(
     onDismiss: () -> Unit,
 ) = HomeGlassBanner(hazeState, modifier, "Connect Telegram", "Bring music from your chats into Meowzix.",
     "home-telegram-reminder", onConnect, onDismiss,
+    accent = Color(0xFF2AABEE),
     leading = { Icon(painterResource(R.drawable.ic_telegram_plane), contentDescription = null, modifier = Modifier.size(22.dp)) })
 
 @Composable
@@ -420,10 +437,10 @@ private fun HomeGlassBanner(
     tag: String,
     onOpen: () -> Unit,
     onDismiss: () -> Unit,
+    accent: Color,
     leading: @Composable () -> Unit,
 ) {
     val shape = RoundedCornerShape(22.dp)
-    val telegramAccent = Color(0xFF2AABEE)
     GlassSurface(
         hazeState = hazeState,
         modifier = modifier
@@ -434,7 +451,7 @@ private fun HomeGlassBanner(
             .testTag(tag),
         shape = shape,
         fallbackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.83f),
-        tint = telegramAccent.copy(alpha = 0.12f),
+        tint = accent.copy(alpha = 0.12f),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
@@ -444,8 +461,8 @@ private fun HomeGlassBanner(
             Surface(
                 modifier = Modifier.size(42.dp),
                 shape = RoundedCornerShape(14.dp),
-                color = telegramAccent.copy(alpha = 0.14f),
-                contentColor = telegramAccent,
+                color = accent.copy(alpha = 0.14f),
+                contentColor = accent,
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     leading()

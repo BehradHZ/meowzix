@@ -126,7 +126,6 @@ import dev.behradhz.meowzix.domain.settings.LiveSongSideAction
 import dev.behradhz.meowzix.domain.settings.LibrarySelectionAction
 import dev.behradhz.meowzix.domain.telegram.TelegramAuthStep
 import dev.behradhz.meowzix.domain.telegram.AnnouncementKind
-import dev.behradhz.meowzix.domain.telegram.OfficialAnnouncement
 import dev.behradhz.meowzix.playback.VolumeButtonAccessibilityService
 import dev.behradhz.meowzix.ui.components.SleepTimerMenuContent
 import dev.behradhz.meowzix.ui.components.sleepTimerStatusLabel
@@ -891,7 +890,8 @@ fun UnifiedSettingsScreen(
                             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 val release = announcement.kind == AnnouncementKind.RELEASE
-                                val update = announcement.isNewerThan(BuildConfig.VERSION_NAME)
+                                val releaseUrl = announcement.updateReleaseUrl(BuildConfig.VERSION_NAME)
+                                val update = releaseUrl != null
                                 Row(verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Icon(Icons.Rounded.Notifications,
@@ -919,7 +919,7 @@ fun UnifiedSettingsScreen(
                                         onClick = {
                                             try {
                                                 context.startActivity(Intent(Intent.ACTION_VIEW,
-                                                    Uri.parse(OfficialAnnouncement.RELEASES_URL)))
+                                                    Uri.parse(releaseUrl ?: return@Button)))
                                             } catch (_: ActivityNotFoundException) {
                                                 Toast.makeText(context, "No browser available.", Toast.LENGTH_SHORT).show()
                                             } catch (_: SecurityException) {
@@ -928,7 +928,7 @@ fun UnifiedSettingsScreen(
                                         },
                                         enabled = !state.network.offlineMode,
                                         modifier = Modifier.fillMaxWidth().testTag("announcement-update-" + announcement.id),
-                                    ) { Text("View official releases") }
+                                    ) { Text("View release") }
                                 }
                             }
                         }

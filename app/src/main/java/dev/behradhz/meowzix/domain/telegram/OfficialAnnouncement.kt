@@ -27,11 +27,20 @@ data class TelegramAnnouncement(
     val publishedEpochSeconds: Long,
     val kind: AnnouncementKind = AnnouncementKind.NEWS,
     val version: AnnouncementVersion? = null,
+    val releaseHasPatch: Boolean = true,
 ) {
     fun isNewerThan(installed: String): Boolean =
         kind == AnnouncementKind.RELEASE && version?.let { release ->
             AnnouncementVersion.parse(installed)?.let { release > it }
         } == true
+
+    /** Only the validated numeric header determines the destination; post text is never a URL. */
+    fun updateReleaseUrl(installed: String): String? {
+        val release = version ?: return null
+        if (!isNewerThan(installed)) return null
+        val tag = if (!releaseHasPatch && release.patch == 0) "v${release.major}.${release.minor}" else "v$release"
+        return "${OfficialAnnouncement.RELEASES_URL}/tag/$tag"
+    }
 }
 
 /** Header-only parsing; post bodies are inert text. Unsupported types are not news. */
@@ -49,7 +58,8 @@ object OfficialAnnouncement {
         if (release != null) {
             val version = AnnouncementVersion.parse(release.groupValues[1].replace('_', '.')) ?: return null
             if (body.isBlank()) return null
-            return TelegramAnnouncement(id, body, publishedEpochSeconds, AnnouncementKind.RELEASE, version)
+            return TelegramAnnouncement(id, body, publishedEpochSeconds, AnnouncementKind.RELEASE, version,
+                releaseHasPatch = release.groupValues[1].count { it == '_' } == 2)
         }
         if (newsHeader.matches(first)) {
             return body.takeIf(String::isNotBlank)?.let { TelegramAnnouncement(id, it, publishedEpochSeconds) }

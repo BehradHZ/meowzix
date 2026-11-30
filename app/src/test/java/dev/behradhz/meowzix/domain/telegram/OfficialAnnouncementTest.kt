@@ -37,5 +37,17 @@ class OfficialAnnouncementTest {
         assertEquals(2000, update.text.length)
         assertEquals("https://github.com/BehradHZ/meowzix/releases", OfficialAnnouncement.RELEASES_URL)
         assertTrue(update.isNewerThan("1.0.2"))
+        assertEquals("https://github.com/BehradHZ/meowzix/releases/tag/v2.0.0", update.updateReleaseUrl("1.0.2"))
+        assertNull(update.updateReleaseUrl("2.0.0"))
+        assertNull(update.updateReleaseUrl("3.0.0"))
+        assertNull(update.updateReleaseUrl("invalid"))
+        assertNull(OfficialAnnouncement.parse(1, "#news\nhttps://evil.example", 100)?.updateReleaseUrl("1.0.2"))
+    }
+
+    @Test fun releaseLinkPreservesTwoComponentTags() {
+        val release = OfficialAnnouncement.parse(1, "#release #v0_8\nChangelog", 100)!!
+        assertEquals("https://github.com/BehradHZ/meowzix/releases/tag/v0.8", release.updateReleaseUrl("0.7"))
+        val patch = OfficialAnnouncement.parse(2, "#release #v0_8_0\nChangelog", 100)!!
+        assertEquals("https://github.com/BehradHZ/meowzix/releases/tag/v0.8.0", patch.updateReleaseUrl("0.7"))
     }
 }
