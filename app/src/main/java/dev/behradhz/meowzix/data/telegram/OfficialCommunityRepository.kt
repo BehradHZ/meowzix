@@ -119,8 +119,10 @@ class OfficialCommunityRepository @Inject constructor(
             retain = true // Cancellation/timeout after dispatch may leave a TDLib upload pending.
             val result = deliver(client, chat.id) {
                 client.sendBound(TdApi.SendMessage(chat.id, null, null, null, null,
-                    TdApi.InputMessageDocument(TdApi.InputFileLocal(file.absolutePath), null, true,
-                        TdApi.FormattedText("meowzix_research_v1", null))))
+                    TdApi.InputMessageDocument(
+                        TdApi.InputDocument(TdApi.InputFileLocal(file.absolutePath), null, true),
+                        TdApi.FormattedText("meowzix_research_v1", null),
+                    )))
             }
             retain = result == OfficialDelivery.UNKNOWN
             result
