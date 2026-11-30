@@ -59,3 +59,17 @@ object OfficialAnnouncement {
         return TelegramAnnouncement(id, content.take(2_000), publishedEpochSeconds)
     }
 }
+
+/** Dismissals are scoped to the configured official channel, not the signed-in account. */
+fun TelegramAnnouncement.dismissalKey(channel: String): String = "$channel:$id"
+
+fun nextOfficialBanner(
+    announcements: List<TelegramAnnouncement>,
+    channel: String,
+    dismissed: Set<String>,
+    installedVersion: String,
+): TelegramAnnouncement? = announcements.asSequence()
+    .filter { it.dismissalKey(channel) !in dismissed }
+    .filter { it.kind == AnnouncementKind.NEWS || it.isNewerThan(installedVersion) }
+    .sortedWith(compareByDescending<TelegramAnnouncement> { it.publishedEpochSeconds }.thenByDescending { it.id })
+    .firstOrNull()

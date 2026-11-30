@@ -485,6 +485,7 @@ internal fun SettingsActionRow(
     enabled: Boolean = true,
     showSubtitle: Boolean = false,
     subtitleMaxLines: Int = 1,
+    actionIcon: ImageVector? = null,
 ) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 62.dp)
@@ -495,8 +496,14 @@ internal fun SettingsActionRow(
     ) {
         SettingsLeadingIcon(icon)
         SettingsRowLabel(title, subtitle, Modifier.weight(1f), alwaysShowSubtitle = showSubtitle, subtitleMaxLines = subtitleMaxLines)
-        Text(actionLabel, style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp), color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+        if (actionIcon != null) {
+            Icon(actionIcon, contentDescription = actionLabel,
+                tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(24.dp))
+        } else {
+            Text(actionLabel, style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp), color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+        }
     }
 }
 

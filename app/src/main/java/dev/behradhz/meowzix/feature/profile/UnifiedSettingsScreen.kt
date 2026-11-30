@@ -2,7 +2,6 @@ package dev.behradhz.meowzix.feature.profile
 
 import android.Manifest
 import android.content.Intent
-import android.content.ClipData
 import android.content.ActivityNotFoundException
 import android.net.Uri
 import android.provider.Settings
@@ -45,6 +44,8 @@ import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -81,6 +82,7 @@ import androidx.compose.foundation.layout.padding
 import dev.behradhz.meowzix.ui.components.GlassLazyColumn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import dev.behradhz.meowzix.feature.library.PlaylistGlassPanel
@@ -113,8 +115,7 @@ import dev.behradhz.meowzix.domain.backup.BackupPreview
 import dev.behradhz.meowzix.domain.playback.PlaybackMode
 import dev.behradhz.meowzix.domain.playback.RepeatMode
 import dev.behradhz.meowzix.domain.recommendation.RecommendationFeedbackAction
-import dev.behradhz.meowzix.domain.recommendation.ResearchOverride
-import dev.behradhz.meowzix.data.recommendation.ResearchDatasetPackage
+import dev.behradhz.meowzix.domain.recommendation.ResearchArm
 import dev.behradhz.meowzix.domain.settings.ThemePreference
 import dev.behradhz.meowzix.domain.settings.PlayerAccentSource
 import dev.behradhz.meowzix.domain.settings.PlayerSeekBarStyle
@@ -153,6 +154,8 @@ fun UnifiedSettingsScreen(
     val sleepTimer by viewModel.sleepTimerState.collectAsStateWithLifecycle()
     val hasCurrentTrack by viewModel.hasCurrentTrack.collectAsStateWithLifecycle()
     val researchEnrollment by viewModel.researchEnrollment.collectAsStateWithLifecycle()
+    val assignedResearchArm by viewModel.assignedResearchArm.collectAsStateWithLifecycle()
+    val researchSubmission by viewModel.researchSubmission.collectAsStateWithLifecycle()
     val communityBusy by viewModel.communityBusy.collectAsStateWithLifecycle()
     val communityStatus by viewModel.communityStatus.collectAsStateWithLifecycle()
     val researchDeliveryStatus by viewModel.researchDeliveryStatus.collectAsStateWithLifecycle()
@@ -189,7 +192,6 @@ fun UnifiedSettingsScreen(
     var includeHistoryInBackup by remember { mutableStateOf(false) }
     var researchDialog by remember { mutableStateOf<String?>(null) }
     var researchBusy by remember { mutableStateOf(false) }
-    var shareResearchAfterSave by rememberSaveable { mutableStateOf(false) }
     var pendingRestore by remember { mutableStateOf<Pair<ByteArray, BackupPreview>?>(null) }
     var selectedCategory by rememberSaveable { mutableStateOf<SettingsCategory?>(null) }
     var activeFeedbackExpanded by rememberSaveable { mutableStateOf(false) }
@@ -198,43 +200,11 @@ fun UnifiedSettingsScreen(
     BackHandler(enabled = selectedCategory != null) { selectedCategory = null }
     val telegramConnected = telegramAuth.step is TelegramAuthStep.Ready
 
-    val researchExportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument(ResearchDatasetPackage.MIME_TYPE),
-    ) { uri ->
-        val share = shareResearchAfterSave
-        shareResearchAfterSave = false
-        if (uri != null) scope.launch {
-            researchBusy = true
-            try {
-                val bytes = viewModel.exportResearch()
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
-                        ?: error("Unable to open research export destination")
-                }
-                Toast.makeText(context, "Research ZIP saved. Nothing was sent automatically.", Toast.LENGTH_LONG).show()
-                if (share && viewModel.canShareResearch()) {
-                    try {
-                        val send = Intent(Intent.ACTION_SEND).apply {
-                            type = ResearchDatasetPackage.MIME_TYPE
-                            putExtra(Intent.EXTRA_STREAM, uri)
-                            clipData = ClipData.newRawUri(ResearchDatasetPackage.FILE_NAME, uri)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        // The participant selects Telegram (or another app) and its recipient.
-                        // No bot credentials, auto-send, background transfer or broad file grants.
-                        context.startActivity(Intent.createChooser(send, "Share research dataset"))
-                    } catch (_: ActivityNotFoundException) {
-                        Toast.makeText(context, "File saved. No sharing app available.", Toast.LENGTH_LONG).show()
-                    } catch (_: SecurityException) {
-                        Toast.makeText(context, "File saved. Share it from your file manager.", Toast.LENGTH_LONG).show()
-                    }
-                }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                Toast.makeText(context, "Unable to complete research export. No automatic upload occurred.", Toast.LENGTH_LONG).show()
-            } finally { researchBusy = false }
-        }
+    LaunchedEffect(selectedCategory, state.appearance.spermerModeEnabled) {
+        if (selectedCategory == SettingsCategory.DISCOVERY && state.appearance.spermerModeEnabled)
+            viewModel.prepareResearchAssignment()
+        else if (researchDialog == "join" || researchDialog == "send")
+            researchDialog = null
     }
 
     LaunchedEffect(selectedCategory, telegramConnected, state.network.offlineMode) {
@@ -792,103 +762,47 @@ fun UnifiedSettingsScreen(
                         }
                     }
             }
-            if (page == SettingsCategory.DATA) {
-                item(key = "official-community") {
-                    SettingsGlassSection(hazeState, "Meowzix community",
-                        "Connect using your signed-in Telegram account", Icons.Rounded.CloudDone) {
-                        SettingsActionRow("Start official bot", "@MeowzixBot",
-                            Icons.Rounded.CloudDone, "Start", { researchDialog = "start" },
-                            enabled = telegramConnected && !state.network.offlineMode && !communityBusy,
-                            showSubtitle = true)
-                        SettingsRowDivider()
-                        SettingsActionRow("Join official channel", "@meowzix_player",
-                            Icons.Rounded.CloudDone, "Join", { researchDialog = "channel" },
-                            enabled = telegramConnected && !state.network.offlineMode && !communityBusy,
-                            showSubtitle = true)
-                        if (!telegramConnected || state.network.offlineMode || communityStatus.isNotBlank()) {
-                            Text(when {
-                                !telegramConnected -> "Connect Telegram first."
-                                state.network.offlineMode -> "Offline mode is enabled."
-                                else -> communityStatus
-                            }, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
+            if (page == SettingsCategory.DISCOVERY && state.appearance.spermerModeEnabled) {
                 item(key = "research-study") {
-                    SettingsGlassSection(hazeState, "Music recommendation study",
-                        "Optional participation and manual research export", Icons.Rounded.Shield) {
-                        val enrolled = researchEnrollment
-                        SettingsActionRow(
-                            if (enrolled == null) "Join research study" else "Research participation",
-                            if (enrolled == null) "Compare recommendation approaches. No data is automatically shared."
-                            else if (state.recommendations.smartRecommendationsEnabled && state.network.listeningHistoryEnabled)
-                                "Enrolled · data stays on this device until you choose to export."
-                            else "Enrolled · collection paused by your privacy settings.",
-                            Icons.Rounded.PrivacyTip,
-                            if (enrolled == null) "Join" else "Leave",
-                            { researchDialog = if (enrolled == null) "join" else "leave" },
-                            enabled = !researchBusy && (enrolled != null ||
-                                (state.recommendations.smartRecommendationsEnabled && state.network.listeningHistoryEnabled)),
-                            showSubtitle = true, subtitleMaxLines = 4,
-                        )
-                        if (enrolled == null && (!state.recommendations.smartRecommendationsEnabled ||
-                                !state.network.listeningHistoryEnabled)) {
-                            Text("Enable Smart recommendations and listening history to join.",
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    SettingsGlassSection(hazeState, "Recommendation", "", Icons.Rounded.AutoAwesome) {
+                        val assigned = assignedResearchArm
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            RadioButton(selected = assigned == ResearchArm.RANKER, onClick = null)
+                            Text("Ranked", modifier = Modifier.weight(1f))
+                            RadioButton(selected = assigned == ResearchArm.GENERATIVE, onClick = null)
+                            Text("Generative", modifier = Modifier.weight(1f))
+                        }
+                        if (assigned == ResearchArm.GENERATIVE) {
+                            Text("Assigned group; Ranked is used while Generative is unavailable.",
+                                modifier = Modifier.padding(horizontal = 12.dp),
                                 style = MaterialTheme.typography.bodySmall)
                         }
-                        if (enrolled != null) {
-                            SettingsRowDivider()
-                            SettingsActionRow("Save research dataset",
-                                "ZIP with pseudonymized events, rewards, catalog, decisions and metrics. Not a restorable backup.",
-                                Icons.Rounded.Download, "Save", { researchDialog = "export" },
-                                enabled = !researchBusy, showSubtitle = true, subtitleMaxLines = 4)
-                            SettingsRowDivider()
-                            SettingsActionRow("Send research dataset to bot",
-                                "Send the research ZIP directly to @MeowzixBot using your Telegram account.",
-                                Icons.Rounded.CloudDone, "Send", { researchDialog = "send" },
-                                enabled = !researchBusy && !communityBusy && telegramConnected && !state.network.offlineMode,
-                                showSubtitle = true, subtitleMaxLines = 4)
-                            if (researchDeliveryStatus.isNotBlank()) {
-                                Text(researchDeliveryStatus, modifier = Modifier.padding(12.dp),
-                                    style = MaterialTheme.typography.bodySmall)
-                            }
-                            SettingsRowDivider()
-                            SettingsActionRow("Share research dataset",
-                                "Save the ZIP, then choose Telegram and the research bot or another intended recipient. Nothing is sent automatically.",
-                                Icons.Rounded.Shield, "Share", { researchDialog = "share" },
-                                enabled = !researchBusy && !state.network.offlineMode,
-                                showSubtitle = true, subtitleMaxLines = 4)
+                        Button(
+                            onClick = { researchDialog = if (researchEnrollment == null) "join" else "send" },
+                            enabled = assigned != null && !researchBusy && !communityBusy &&
+                                researchSubmission == null && state.recommendations.smartRecommendationsEnabled &&
+                                state.network.listeningHistoryEnabled &&
+                                (researchEnrollment == null || (telegramConnected && !state.network.offlineMode)),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+                                .testTag("research-share-data"),
+                        ) { Text(if (researchSubmission == "confirmed") "Data shared" else "Share data") }
+                        Text("Starts @MeowzixBot and sends your research ZIP for upload.",
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.bodySmall)
+                        if (researchEnrollment == null) {
+                            Text("Consent is required before research collection starts.",
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                style = MaterialTheme.typography.bodySmall)
                         }
-                        // Assignment is not a user-facing preference. Only QA controls are hidden;
-                        // consent and export always remain visible.
-                        if (enrolled != null && state.appearance.spermerModeEnabled) {
-                            SettingsRowDivider()
-                            SettingsInfoRow("Assigned study group", enrolled.assignedArm.name, Icons.Rounded.BugReport)
-                            ResearchOverride.entries.forEach { choice ->
-                                SettingsRowDivider()
-                                SettingsActionRow(
-                                    when (choice) {
-                                        ResearchOverride.AUTO -> "Automatic assignment"
-                                        ResearchOverride.RANKER -> "Force Ranker (QA)"
-                                        ResearchOverride.GENERATIVE -> "Force Generative (QA)"
-                                    },
-                                    if (choice == ResearchOverride.GENERATIVE)
-                                        "Activates only when a genuine generator is registered and ready."
-                                    else "Overrides are flagged in exported decisions.",
-                                    Icons.Rounded.BugReport,
-                                    if (enrolled.override == choice) "Selected" else "Select",
-                                    {
-                                        scope.launch {
-                                            runCatching { viewModel.setResearchOverride(choice) }
-                                                .onFailure { Toast.makeText(context, "Unable to change research mode", Toast.LENGTH_SHORT).show() }
-                                        }
-                                    },
-                                    enabled = !researchBusy && enrolled.override != choice,
-                                    showSubtitle = true, subtitleMaxLines = 3,
-                                )
-                            }
+                        val status = when (researchSubmission) {
+                            "confirmed" -> "ZIP sent to Telegram. Bot upload not independently confirmed."
+                            "pending" -> "Delivery uncertain or in progress. Check the bot chat before contacting support."
+                            else -> researchDeliveryStatus
                         }
+                        if (status.isNotBlank()) Text(status, modifier = Modifier.padding(12.dp),
+                            style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -937,8 +851,29 @@ fun UnifiedSettingsScreen(
                     }
             }
             if (page == SettingsCategory.INFORMATION) {
+                item(key = "official-community") {
+                    SettingsGlassSection(hazeState, "Meowzix Community",
+                        "Connect using your signed-in Telegram account", Icons.Rounded.CloudDone) {
+                        SettingsActionRow("Start official bot", "@MeowzixBot",
+                            Icons.Rounded.CloudDone, "Start", { researchDialog = "start" },
+                            enabled = telegramConnected && !state.network.offlineMode && !communityBusy,
+                            showSubtitle = true)
+                        SettingsRowDivider()
+                        SettingsActionRow("Join official channel", "@meowzix_player",
+                            Icons.Rounded.CloudDone, "Join", { researchDialog = "channel" },
+                            enabled = telegramConnected && !state.network.offlineMode && !communityBusy,
+                            showSubtitle = true)
+                        if (!telegramConnected || state.network.offlineMode || communityStatus.isNotBlank()) {
+                            Text(when {
+                                !telegramConnected -> "Connect Telegram first."
+                                state.network.offlineMode -> "Offline mode is enabled."
+                                else -> communityStatus
+                            }, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
                 item(key = "announcements") {
-                    SettingsGlassSection(hazeState, "Announcements", "News from the official public Telegram channel", Icons.Rounded.CloudDone) {
+                    SettingsGlassSection(hazeState, "Announcements", "News from the official public Telegram channel", Icons.Rounded.Notifications) {
                         val configured = BuildConfig.ANNOUNCEMENT_CHANNEL.isNotBlank()
                         SettingsActionRow("Official news",
                             when {
@@ -947,9 +882,9 @@ fun UnifiedSettingsScreen(
                                 !telegramConnected -> "Connect Telegram to load the public channel."
                                 else -> announcementStatus
                             },
-                            Icons.Rounded.CloudDone, "Refresh", { viewModel.refreshAnnouncements() },
+                            Icons.Rounded.Notifications, "Refresh announcements", { viewModel.refreshAnnouncements() },
                             enabled = configured && telegramConnected && !state.network.offlineMode,
-                            showSubtitle = true, subtitleMaxLines = 4)
+                            showSubtitle = true, subtitleMaxLines = 4, actionIcon = Icons.Rounded.Refresh)
                         announcements.forEach { announcement ->
                             SettingsRowDivider()
                             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
@@ -958,7 +893,7 @@ fun UnifiedSettingsScreen(
                                 val update = announcement.isNewerThan(BuildConfig.VERSION_NAME)
                                 Row(verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Icon(if (release) Icons.Rounded.Download else Icons.Rounded.CloudDone,
+                                    Icon(Icons.Rounded.Notifications,
                                         contentDescription = null, tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(20.dp))
                                     Text(if (update) "New version available" else if (release) "Release" else "Announcement",
@@ -1087,46 +1022,36 @@ fun UnifiedSettingsScreen(
         AlertDialog(
             onDismissRequest = { researchDialog = null },
             title = { Text(when (action) {
-                "join" -> "Join the music recommendation study?"
-                "leave" -> "Leave the study?"
-                "share" -> "Share a research dataset?"
+                "join" -> "Participate in recommendation research?"
                 "start" -> "Start @MeowzixBot?"
                 "channel" -> "Join the official channel?"
-                "send" -> "Send research dataset to @MeowzixBot?"
-                else -> "Create a research dataset?"
+                else -> "Share research data?"
             }) },
             text = {
                 Text(when (action) {
-                    "join" -> "This optional university research study compares ranked and generative music recommendations. You may be randomly assigned to either approach when both are available. The app stores listening events (including times, skips, completion and queue actions), coarse audio-output context, pseudonymized library metadata and recommendation outputs locally. It does not upload them. You choose whether to export and share a file. You can leave at any time; ordinary playback remains available. Exported files already shared cannot be recalled."
-                    "leave" -> "This removes your study identity and local research decision log. Personal listening history remains unless you clear it separately. Files you previously exported or shared cannot be recalled."
-                    "start" -> "Send a start message to the official Meowzix bot using your Telegram account. This does not join the research study or send your dataset."
-                    "channel" -> "Join @meowzix_player using your Telegram account. This changes your Telegram channel membership, not your research participation."
-                    "send" -> "Send the ZIP of post-enrollment listening events, pseudonymized catalog, context, rewards, recommendation decisions and metrics directly to @MeowzixBot. Your Telegram account identity will be visible to the bot operator. The data is not anonymous and sent copies cannot be recalled by withdrawing from the study. No personal backup or audio is sent."
-                    "share" -> "The ZIP contains post-enrollment listening events, pseudonymized catalog and identifiers, relative times, context, rewards, model decisions and summary metrics. It is not anonymous. Save it to a trusted location, then choose Telegram and the intended research recipient. Your Telegram identity may be visible to the recipient. Nothing is sent until you choose and confirm in the receiving app."
-                    else -> "The ZIP contains post-enrollment listening behavior, pseudonymized identifiers and metadata tokens, relative times, context, rewards, recommendation outputs and summary metrics. It is not anonymous: listening patterns may be identifying. The app will not send it to anyone. Choose a trusted storage destination."
+                    "join" -> "Your recommendation group is randomly assigned and cannot be changed. With your consent, listening events, pseudonymized library metadata, context and recommendation decisions are recorded locally from now on. Nothing is sent automatically. Return to Share data after listening. You can pause collection by disabling listening history or Smart recommendations and delete study data with Reset personalization."
+                    "start" -> "Send a start message to the official Meowzix bot using your Telegram account. This does not enroll you or send your dataset."
+                    "channel" -> "Join @meowzix_player using your Telegram account."
+                    else -> "Start @MeowzixBot and send the research ZIP containing post-consent listening behavior, pseudonymized catalog, context, rewards, decisions and metrics. Your Telegram identity is visible to the bot operator. The data is not anonymous and sent copies cannot be recalled. No audio or personal backup is sent."
                 })
             },
             confirmButton = {
                 TextButton(onClick = {
                     researchDialog = null
-                    when (action) {
-                        "start", "channel", "send" -> viewModel.performOfficialAction(action)
-                        "export", "share" -> {
-                            shareResearchAfterSave = action == "share"
-                            researchExportLauncher.launch(ResearchDatasetPackage.FILE_NAME)
-                        }
-                        else -> scope.launch {
-                            researchBusy = true
-                            try {
-                                if (action == "join") viewModel.enrollResearch() else viewModel.withdrawResearch()
-                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                throw cancelled
-                            } catch (_: Exception) {
-                                Toast.makeText(context, "Unable to change study participation.", Toast.LENGTH_LONG).show()
-                            } finally { researchBusy = false }
-                        }
-                    }
-                }) { Text(when (action) { "join" -> "I consent and join"; "leave" -> "Leave"; "share" -> "Save and share"; "start" -> "Start bot"; "channel" -> "Join channel"; "send" -> "Send ZIP"; else -> "Choose destination" }) }
+                    if (action == "join") scope.launch {
+                        researchBusy = true
+                        try { viewModel.enrollResearch() }
+                        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (_: Exception) {
+                            Toast.makeText(context, "Unable to start research participation.", Toast.LENGTH_LONG).show()
+                        } finally { researchBusy = false }
+                    } else viewModel.performOfficialAction(action)
+                }) { Text(when (action) {
+                    "join" -> "I consent"
+                    "start" -> "Start bot"
+                    "channel" -> "Join channel"
+                    else -> "Share data"
+                }) }
             },
             dismissButton = { TextButton(onClick = { researchDialog = null }) { Text("Cancel") } },
         )

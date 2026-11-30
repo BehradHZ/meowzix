@@ -88,6 +88,10 @@ class DataStoreSettingsRepository @Inject constructor(
     override val telegramConnectReminderDismissed: Flow<Boolean> = safeData.map { values ->
         values[TELEGRAM_CONNECT_REMINDER_DISMISSED] ?: false
     }
+    override val dismissedAnnouncementIds: Flow<Set<String>> = safeData.map { it[DISMISSED_ANNOUNCEMENTS].orEmpty() }
+    override suspend fun dismissAnnouncement(id: String) {
+        context.settingsDataStore.edit { p -> p[DISMISSED_ANNOUNCEMENTS] = p[DISMISSED_ANNOUNCEMENTS].orEmpty() + id }
+    }
 
     override val libraryDisplaySettings: Flow<LibraryDisplaySettings> = safeData.map { values ->
         LibraryDisplaySettings(
@@ -307,6 +311,7 @@ class DataStoreSettingsRepository @Inject constructor(
         val PREFETCH_METERED = booleanPreferencesKey("prefetch_on_metered")
         val LISTENING_HISTORY = booleanPreferencesKey("listening_history_enabled")
         val TELEGRAM_CONNECT_REMINDER_DISMISSED = booleanPreferencesKey("telegram_connect_reminder_dismissed")
+        val DISMISSED_ANNOUNCEMENTS = stringSetPreferencesKey("dismissed_official_announcements")
         val TEMPORARY_CACHE_BUDGET_BYTES = longPreferencesKey("temporary_cache_budget_bytes")
         val FORWARD_INCLUDE_SOURCE = booleanPreferencesKey("telegram_forward_include_source")
         val FORWARD_KEEP_CAPTION = booleanPreferencesKey("telegram_forward_keep_caption")

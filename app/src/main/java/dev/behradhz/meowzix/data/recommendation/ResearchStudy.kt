@@ -47,15 +47,50 @@ class ResearchStudy internal constructor(
     private val floorKey = longPreferencesKey("floor")
     private val timeKey = longPreferencesKey("consented_at")
     private val overrideKey = stringPreferencesKey("override")
+    private val assignmentKey = stringPreferencesKey("assigned_arm")
+    private val submissionKey = stringPreferencesKey("submission")
     private val decisionLimitKey = androidx.datastore.preferences.core.booleanPreferencesKey("decision_limit_reached")
     val enrollment = store.data.map(::decode)
+    val assignedArm = store.data.map { assignedArm(it) }
+    val submission = store.data.map { it[submissionKey] }
+
+    private fun assignedArm(p: Preferences): ResearchArm? =
+        ResearchArm.entries.firstOrNull { it.name == p[assignmentKey] }
+            ?: p[idKey]?.let { runCatching { ResearchExperiment.assignment(UUID.fromString(it)) }.getOrNull() }
+
+    suspend fun prepareAssignment() = lock.withLock {
+        store.edit { p ->
+            p[assignmentKey] = (assignedArm(p) ?: ResearchExperiment.assignment(UUID.randomUUID())).name
+        }
+    }
+
+    suspend fun beginSubmission(expected: ResearchEnrollment): Boolean = lock.withLock {
+        if (!collectionAllowed() || !settings.appearanceSettings.first().spermerModeEnabled) return@withLock false
+        var reserved = false
+        store.edit { p ->
+            if (decode(p) == expected && p[submissionKey] == null) {
+                p[submissionKey] = "pending"
+                reserved = true
+            }
+        }
+        reserved
+    }
+
+    suspend fun finishSubmission(expected: ResearchEnrollment, confirmed: Boolean, rejected: Boolean) = lock.withLock {
+        store.edit { p ->
+            if (decode(p) == expected && p[submissionKey] == "pending") {
+                if (confirmed) p[submissionKey] = "confirmed"
+                else if (rejected) p.remove(submissionKey)
+            }
+        }
+    }
 
     private fun decode(p: Preferences): ResearchEnrollment? {
         val id = p[idKey]?.let { runCatching { UUID.fromString(it) }.getOrNull() } ?: return null
         val floor = p[floorKey] ?: return null
         val time = p[timeKey] ?: return null
         if (p[secretKey].isNullOrBlank()) return null
-        return ResearchEnrollment(id, floor, time, ResearchExperiment.assignment(id),
+        return ResearchEnrollment(id, floor, time, assignedArm(p) ?: ResearchExperiment.assignment(id),
             ResearchOverride.entries.firstOrNull { it.name == p[overrideKey] } ?: ResearchOverride.AUTO)
     }
 
@@ -73,7 +108,9 @@ class ResearchStudy internal constructor(
             // Clear orphaned records before a new enrollment can become visible.
             if (decisions.exists()) check(decisions.delete()) { "Unable to clear previous study records." }
             store.edit {
-                it[idKey] = UUID.randomUUID().toString()
+                val participant = UUID.randomUUID()
+                it[assignmentKey] = (assignedArm(it) ?: ResearchExperiment.assignment(participant)).name
+                it[idKey] = participant.toString()
                 it[secretKey] = secret.joinToString("") { b -> "%02x".format(b.toInt() and 0xff) }
                 it[floorKey] = floor
                 it[timeKey] = now
@@ -85,7 +122,11 @@ class ResearchStudy internal constructor(
     suspend fun withdraw(): Unit = withContext(Dispatchers.IO) {
         lock.withLock {
             // Revoke first, even if cleanup fails. A later enrollment refuses to reuse the old log.
-            store.edit { it.clear() }
+            store.edit { p ->
+                val arm = assignedArm(p)
+                p.clear()
+                arm?.let { p[assignmentKey] = it.name }
+            }
             if (decisions.exists()) check(decisions.delete()) { "Unable to clear local study log." }
         }
     }

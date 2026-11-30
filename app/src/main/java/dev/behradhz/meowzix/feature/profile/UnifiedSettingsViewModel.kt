@@ -95,13 +95,22 @@ class UnifiedSettingsViewModel @Inject constructor(
     library: MusicLibraryRepository,
 ) : ViewModel() {
     val researchEnrollment = research.enrollment.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    val assignedResearchArm = research.assignedArm.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    val researchSubmission = research.submission.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    fun prepareResearchAssignment() = launch {
+        if (settings.appearanceSettings.first().spermerModeEnabled) research.prepareAssignment()
+    }
     private val _announcements = MutableStateFlow<List<TelegramAnnouncement>>(emptyList())
     val announcements = _announcements.asStateFlow()
     private val _announcementStatus = MutableStateFlow("Check for news from the official Telegram channel.")
     val announcementStatus = _announcementStatus.asStateFlow()
     private var announcementsLoading = false
 
-    suspend fun enrollResearch() = research.enroll()
+    suspend fun enrollResearch() {
+        check(settings.appearanceSettings.first().spermerModeEnabled)
+        research.enroll()
+    }
     suspend fun withdrawResearch() = research.withdraw()
     suspend fun setResearchOverride(value: ResearchOverride) = research.setOverride(value)
     suspend fun exportResearch(): ByteArray = research.exportPackage()
@@ -129,10 +138,15 @@ class UnifiedSettingsViewModel @Inject constructor(
                     else "Join requested; membership not yet confirmed."
                 "send" -> {
                     val enrollment = requireNotNull(research.enrollment.first())
+                    check(research.beginSubmission(enrollment)) { "Submission already started or collection disabled." }
                     val delivery = officialCommunity.sendResearch(prepare = { research.exportPackage() }) {
-                        research.enrollment.first() == enrollment &&
+                        research.enrollment.first() == enrollment && research.collectionAllowed() &&
+                            settings.appearanceSettings.first().spermerModeEnabled &&
                             !settings.networkPlaybackSettings.first().offlineMode
                     }
+                    research.finishSubmission(enrollment,
+                        confirmed = delivery == dev.behradhz.meowzix.domain.telegram.OfficialDelivery.CONFIRMED,
+                        rejected = delivery == dev.behradhz.meowzix.domain.telegram.OfficialDelivery.REJECTED)
                     status.value = deliveryLabel(delivery, "ZIP sent to @MeowzixBot. Researcher receipt not yet available.")
                 }
                 else -> error("Unknown official action")

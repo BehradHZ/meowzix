@@ -208,6 +208,7 @@ interface SettingsRepository {
     val collapsedTelegramPlaylistSections: Flow<Set<String>> get() = flowOf(emptySet())
     /** A dismissed Home Telegram reminder stays dismissed across app restarts. */
     val telegramConnectReminderDismissed: Flow<Boolean> get() = flowOf(false)
+    val dismissedAnnouncementIds: Flow<Set<String>> get() = flowOf(emptySet())
     val appearanceSettings: Flow<AppearanceSettings>
     val playbackPreferenceSettings: Flow<PlaybackPreferenceSettings>
     val recentShuffleTrackIds: Flow<List<UUID>> get() = flowOf(emptyList())
@@ -219,6 +220,7 @@ interface SettingsRepository {
     suspend fun setPrefetchOnMetered(enabled: Boolean)
     suspend fun setListeningHistoryEnabled(enabled: Boolean)
     suspend fun dismissTelegramConnectReminder() {}
+    suspend fun dismissAnnouncement(id: String) {}
     suspend fun setTemporaryCacheBudgetBytes(bytes: Long)
     suspend fun setTelegramForwardDefaults(includeSourceAttribution: Boolean, keepCaption: Boolean)
     suspend fun setLibrarySortMode(mode: LibrarySortMode)

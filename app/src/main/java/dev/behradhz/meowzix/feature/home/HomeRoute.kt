@@ -13,6 +13,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -46,9 +48,12 @@ import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistPlay
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ButtonDefaults
@@ -90,6 +95,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.behradhz.meowzix.R
+import dev.behradhz.meowzix.domain.telegram.TelegramAnnouncement
 import dev.behradhz.meowzix.core.model.Track
 import dev.behradhz.meowzix.core.permissions.AudioPermission
 import dev.behradhz.meowzix.domain.library.PlaylistSummary
@@ -118,6 +124,14 @@ fun HomeRoute(
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val announcementViewModel: HomeAnnouncementViewModel = hiltViewModel()
+    val announcement by announcementViewModel.banner.collectAsStateWithLifecycle(initialValue = null)
+    val announcementsOffline by announcementViewModel.offline.collectAsStateWithLifecycle(initialValue = true)
+    var openedAnnouncement by remember { mutableStateOf<TelegramAnnouncement?>(null) }
+    LaunchedEffect(isActive, isTelegramConnected, announcementsOffline, foregroundSessionId) {
+        if (isActive && isTelegramConnected && !announcementsOffline)
+            announcementViewModel.refresh(foregroundSessionId)
+    }
     // Always derive access from the OS permission rather than the previous
     // first-launch choice. A denied permission must not dismiss Home onboarding.
     val context = LocalContext.current
@@ -166,9 +180,11 @@ fun HomeRoute(
     val headerHazeState = rememberHazeState()
     // The frosted header + reminder are fixed siblings above the scrollable feed.
     // Measure their combined height so the feed starts below them at scroll position 0.
-    var pinnedChromeHeightPx by remember(showTelegramConnectReminder) { mutableIntStateOf(0) }
+    val visibleAnnouncement = announcement.takeIf { isTelegramConnected && !announcementsOffline && !showInitialSourceChoice }
+    val hasBanner = showTelegramConnectReminder || visibleAnnouncement != null
+    var pinnedChromeHeightPx by remember(hasBanner) { mutableIntStateOf(0) }
     val density = LocalDensity.current
-    val feedTopPadding = if (showTelegramConnectReminder) {
+    val feedTopPadding = if (hasBanner) {
         if (pinnedChromeHeightPx > 0) {
             val chromeHeightBelowStatusBar = with(density) {
                 (pinnedChromeHeightPx - WindowInsets.statusBars.getTop(this))
@@ -339,8 +355,25 @@ fun HomeRoute(
                         viewModel.dismissTelegramConnectReminder()
                     },
                 )
+            } else visibleAnnouncement?.let { news ->
+                HomeGlassBanner(
+                    hazeState = headerHazeState,
+                    modifier = Modifier.fillMaxWidth().padding(start = 18.dp, top = 8.dp, end = 18.dp, bottom = 4.dp),
+                    title = if (news.version != null) "Meowzix "+news.version else "Announcement",
+                    subtitle = news.text,
+                    tag = "home-official-announcement",
+                    onOpen = { openedAnnouncement = news },
+                    onDismiss = { announcementViewModel.dismiss(news) },
+                    leading = { Icon(Icons.Rounded.Notifications, contentDescription = null, modifier = Modifier.size(22.dp)) },
+                )
             }
         }
+    }
+    openedAnnouncement?.let { news ->
+        AlertDialog(onDismissRequest = { openedAnnouncement = null },
+            title = { Text(if (news.version != null) "Meowzix "+news.version else "Announcement") },
+            text = { Text(news.text, modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton(onClick = { openedAnnouncement = null }) { Text("Close") } })
     }
 }
 
@@ -365,6 +398,20 @@ private fun HomeTelegramConnectBanner(
     modifier: Modifier = Modifier,
     onConnect: () -> Unit,
     onDismiss: () -> Unit,
+) = HomeGlassBanner(hazeState, modifier, "Connect Telegram", "Bring music from your chats into Meowzix.",
+    "home-telegram-reminder", onConnect, onDismiss,
+    leading = { Icon(painterResource(R.drawable.ic_telegram_plane), contentDescription = null, modifier = Modifier.size(22.dp)) })
+
+@Composable
+private fun HomeGlassBanner(
+    hazeState: HazeState,
+    modifier: Modifier,
+    title: String,
+    subtitle: String,
+    tag: String,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
+    leading: @Composable () -> Unit,
 ) {
     val shape = RoundedCornerShape(22.dp)
     val telegramAccent = Color(0xFF2AABEE)
@@ -374,8 +421,8 @@ private fun HomeTelegramConnectBanner(
             .fillMaxWidth()
             .heightIn(min = 78.dp)
             .clip(shape)
-            .clickable(role = Role.Button, onClickLabel = "Connect Telegram", onClick = onConnect)
-            .testTag("home-telegram-reminder"),
+            .clickable(role = Role.Button, onClickLabel = title, onClick = onOpen)
+            .testTag(tag),
         shape = shape,
         fallbackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.83f),
         tint = telegramAccent.copy(alpha = 0.12f),
@@ -392,21 +439,17 @@ private fun HomeTelegramConnectBanner(
                 contentColor = telegramAccent,
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_telegram_plane),
-                        contentDescription = null,
-                        modifier = Modifier.size(22.dp),
-                    )
+                    leading()
                 }
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Connect Telegram",
+                    text = title,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "Bring music from your chats into Meowzix.",
+                    text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
@@ -414,9 +457,9 @@ private fun HomeTelegramConnectBanner(
             }
             IconButton(
                 onClick = onDismiss,
-                modifier = Modifier.size(44.dp).testTag("home-telegram-reminder-dismiss"),
+                modifier = Modifier.size(44.dp).testTag("$tag-dismiss"),
             ) {
-                Icon(Icons.Rounded.Close, contentDescription = "Dismiss Telegram reminder")
+                Icon(Icons.Rounded.Close, contentDescription = if (tag == "home-telegram-reminder") "Dismiss Telegram reminder" else "Dismiss announcement")
             }
         }
     }
