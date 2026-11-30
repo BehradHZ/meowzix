@@ -12,7 +12,15 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.animateBounds
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
@@ -195,17 +203,16 @@ fun HomeRoute(
     // The frosted header + reminder are fixed siblings above the scrollable feed.
     // Measure their combined height so the feed starts below them at scroll position 0.
     val visibleAnnouncement = announcement.takeIf { isTelegramConnected && !announcementsOffline && !showInitialSourceChoice }
-    val hasBanner = showTelegramConnectReminder || visibleAnnouncement != null
-    var pinnedChromeHeightPx by remember(hasBanner) { mutableIntStateOf(0) }
+    // Retain the measured chrome height through the entire exit/enter transition.
+    // The feed follows the actual animated layout rather than jumping to a target inset.
+    var pinnedChromeHeightPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
-    val feedTopPadding = if (hasBanner) {
-        if (pinnedChromeHeightPx > 0) {
-            val chromeHeightBelowStatusBar = with(density) {
-                (pinnedChromeHeightPx - WindowInsets.statusBars.getTop(this))
-                    .coerceAtLeast(0).toDp()
-            }
-            maxOf(100.dp, chromeHeightBelowStatusBar + 14.dp)
-        } else 198.dp // Initial layout only; onSizeChanged supplies the measured value.
+    val feedTopPadding = if (pinnedChromeHeightPx > 0) {
+        val chromeHeightBelowStatusBar = with(density) {
+            (pinnedChromeHeightPx - WindowInsets.statusBars.getTop(this))
+                .coerceAtLeast(0).toDp()
+        }
+        maxOf(100.dp, chromeHeightBelowStatusBar + 8.dp)
     } else 100.dp
     HomeScrollToTopEffect(listState, scrollToTopRequest)
 
@@ -369,28 +376,55 @@ fun HomeRoute(
                         viewModel.dismissTelegramConnectReminder()
                     },
                 )
-            } else visibleAnnouncement?.let { news ->
-                val releaseUrl = news.updateReleaseUrl(BuildConfig.VERSION_NAME)
-                HomeGlassBanner(
-                    hazeState = headerHazeState,
-                    modifier = Modifier.fillMaxWidth().padding(start = 18.dp, top = 8.dp, end = 18.dp, bottom = 4.dp),
-                    title = if (news.version != null) "Meowzix "+news.version else "Announcement",
-                    subtitle = news.text,
-                    tag = "home-official-announcement",
-                    accent = MaterialTheme.colorScheme.primary,
-                    onOpen = {
-                        if (releaseUrl == null) openedAnnouncement = news
-                        else try {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(releaseUrl)))
-                        } catch (_: ActivityNotFoundException) {
-                            Toast.makeText(context, "No browser available.", Toast.LENGTH_SHORT).show()
-                        } catch (_: SecurityException) {
-                            Toast.makeText(context, "Unable to open official release.", Toast.LENGTH_SHORT).show()
+            } else {
+                AnimatedContent(
+                    targetState = visibleAnnouncement,
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.TopCenter,
+                    contentKey = { it?.id },
+                    transitionSpec = {
+                        if (reduceMotion) {
+                            (fadeIn(tween(0)) togetherWith fadeOut(tween(0))) using
+                                SizeTransform { _, _ -> tween(0) }
+                        } else {
+                            val enter = fadeIn(tween(200, delayMillis = 40)) +
+                                slideInVertically(tween(240, easing = FastOutSlowInEasing)) { -it / 8 }
+                            val exit = fadeOut(tween(140)) +
+                                slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { -it / 8 }
+                            (enter togetherWith exit) using SizeTransform(clip = true) { _, _ ->
+                                tween(240, easing = FastOutSlowInEasing)
+                            }
                         }
                     },
-                    onDismiss = { announcementViewModel.dismiss(news) },
-                    leading = { Icon(Icons.Rounded.Notifications, contentDescription = null, modifier = Modifier.size(22.dp)) },
-                )
+                    label = "home-announcement-transition",
+                ) { news ->
+                    if (news == null) {
+                        Spacer(Modifier.fillMaxWidth().height(0.dp))
+                    } else {
+                        val releaseUrl = news.updateReleaseUrl(BuildConfig.VERSION_NAME)
+                        HomeGlassBanner(
+                            hazeState = headerHazeState,
+                            modifier = Modifier.fillMaxWidth().padding(start = 18.dp, top = 8.dp, end = 18.dp, bottom = 4.dp),
+                            title = if (news.version != null) "Meowzix "+news.version else "Announcement",
+                            subtitle = news.text,
+                            tag = "home-official-announcement",
+                            accent = MaterialTheme.colorScheme.primary,
+                            enabled = visibleAnnouncement?.id == news.id,
+                            onOpen = {
+                                if (releaseUrl == null) openedAnnouncement = news
+                                else try {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(releaseUrl)))
+                                } catch (_: ActivityNotFoundException) {
+                                    Toast.makeText(context, "No browser available.", Toast.LENGTH_SHORT).show()
+                                } catch (_: SecurityException) {
+                                    Toast.makeText(context, "Unable to open official release.", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            onDismiss = { announcementViewModel.dismiss(news) },
+                            leading = { Icon(Icons.Rounded.Notifications, contentDescription = null, modifier = Modifier.size(22.dp)) },
+                        )
+                    }
+                }
             }
         }
     }
@@ -438,6 +472,7 @@ private fun HomeGlassBanner(
     onOpen: () -> Unit,
     onDismiss: () -> Unit,
     accent: Color,
+    enabled: Boolean = true,
     leading: @Composable () -> Unit,
 ) {
     val shape = RoundedCornerShape(22.dp)
@@ -447,7 +482,7 @@ private fun HomeGlassBanner(
             .fillMaxWidth()
             .heightIn(min = 78.dp)
             .clip(shape)
-            .clickable(role = Role.Button, onClickLabel = title, onClick = onOpen)
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = title, onClick = onOpen)
             .testTag(tag),
         shape = shape,
         fallbackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.83f),
@@ -483,6 +518,7 @@ private fun HomeGlassBanner(
             }
             IconButton(
                 onClick = onDismiss,
+                enabled = enabled,
                 modifier = Modifier.size(44.dp).testTag("$tag-dismiss"),
             ) {
                 Icon(Icons.Rounded.Close, contentDescription = if (tag == "home-telegram-reminder") "Dismiss Telegram reminder" else "Dismiss announcement")
