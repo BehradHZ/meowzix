@@ -84,6 +84,10 @@ class HomeViewModel @Inject constructor(
         settingsRepository.dismissTelegramConnectReminder()
     }
 
+    fun playNext(trackId: UUID) = queueRepository.playNext(trackId)
+
+    fun addToQueue(trackId: UUID) = queueRepository.addToQueue(trackId)
+
     private var homePlayGeneration = 0L
 
     /** Explicit reload remains possible; routine updates happen once per foreground session. */

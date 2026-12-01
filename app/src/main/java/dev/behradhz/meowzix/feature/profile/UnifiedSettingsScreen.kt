@@ -520,6 +520,16 @@ fun UnifiedSettingsScreen(
                         )
                         SettingsRowDivider()
                         SettingsToggleRow(
+                            "Skip played Queue tracks on Previous",
+                            "Once a manually queued song has played and you move on, skip it when going back. Listening history is kept.",
+                            Icons.Rounded.History,
+                            state.playback.skipPlayedQueueHistory,
+                            viewModel::setSkipPlayedQueueHistory,
+                            showSubtitle = true,
+                            subtitleMaxLines = 4,
+                        )
+                        SettingsRowDivider()
+                        SettingsToggleRow(
                             "Hold volume buttons to skip tracks",
                             "Works during Meowzix playback. Lock screen support varies by device.",
                             Icons.AutoMirrored.Rounded.VolumeUp,

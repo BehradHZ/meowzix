@@ -136,6 +136,38 @@ class PlaybackSessionCodecTest {
     }
 
     @Test
+    fun `remove only historical consumed occurrences across the saved window`() {
+        val ids = listOf("A", "Q1", "B", "Q2", "C", "Q3")
+        val occurrences = ids.map { "occ-$it" }
+        val session = PersistedPlaybackSession(
+            items = ids.drop(2).map { PersistedPlaybackItem(it, "content://$it", it, null, null, 100) },
+            currentIndex = 2,
+            positionMs = 18,
+            playbackMode = PlaybackMode.ORDERED,
+            repeatMode = RepeatMode.OFF,
+            logicalMediaIds = ids,
+            logicalOrigins = List(ids.size) { QueueItemOrigin.GENERATED },
+            logicalOccurrenceIds = occurrences,
+            logicalGroupIds = List(ids.size) { null },
+            logicalCurrentIndex = 4,
+            materializedStartIndex = 2,
+            materializedEndExclusive = 6,
+            consumedFixedOccurrenceIds = setOf(occurrences[1], occurrences[3]),
+        )
+        val decoded = requireNotNull(PlaybackSessionCodec.decode(PlaybackSessionCodec.encode(session)))
+        assertEquals(session, decoded)
+        val restored = decoded.withoutConsumedQueueHistory()
+        assertEquals(listOf("A", "B", "C", "Q3"), restored.logicalMediaIds)
+        assertEquals(listOf("B", "C", "Q3"), restored.items.map { it.mediaId })
+        assertEquals(2, restored.logicalCurrentIndex)
+        assertEquals(1, restored.currentIndex)
+        assertEquals(1, restored.materializedStartIndex)
+        assertEquals(4, restored.materializedEndExclusive)
+        assertEquals(18L, restored.positionMs)
+        assertEquals(emptySet<String>(), restored.consumedFixedOccurrenceIds)
+    }
+
+    @Test
     fun `legacy v1 sessions upgrade to a logical queue`() {
         val legacy = """
             v1|1|250|ORDERED|OFF

@@ -46,6 +46,8 @@ object PlaybackSessionCodec {
             ).joinToString("|"))
         }
         if (session.logicalGroupIds.isNotEmpty()) appendLine("k|groups")
+        session.consumedFixedOccurrenceIds.sorted().forEach { appendLine("c|${encodeText(it)}") }
+        session.fixedCurrentOccurrenceId?.let { appendLine("f|${encodeText(it)}") }
         session.logicalGroups.forEach {
             appendLine(listOf("g", it.id, it.kind, encodeText(it.title)).joinToString("|"))
         }
@@ -99,6 +101,10 @@ object PlaybackSessionCodec {
                 entries.map { it[4].takeUnless { raw -> raw == NULL_VALUE } }
             } else emptyList(),
             logicalGroups = groups.map { PersistedQueueGroup(it[1], it[2], decodeText(it[3])) },
+            consumedFixedOccurrenceIds = body.filter { it.startsWith("c|") }
+                .map { decodeText(it.substring(2)) }.toSet(),
+            fixedCurrentOccurrenceId = body.firstOrNull { it.startsWith("f|") }
+                ?.let { decodeText(it.substring(2)) },
             explorationOccurrenceIds = body.filter { it.startsWith("x|") }.map { decodeText(it.substring(2)) }.toSet(),
             pendingExplorationMediaIds = body.filter { it.startsWith("e|") }.map { decodeText(it.substring(2)) }.toSet(),
         )

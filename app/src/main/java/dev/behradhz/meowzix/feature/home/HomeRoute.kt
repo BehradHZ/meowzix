@@ -23,6 +23,20 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.animateBounds
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.snap
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.material.icons.rounded.PlaylistAdd
+import dev.behradhz.meowzix.ui.components.StagedSwipeReveal
+import dev.behradhz.meowzix.ui.haptics.MeowzixHapticCue
+import dev.behradhz.meowzix.ui.haptics.rememberMeowzixHaptics
+import kotlin.math.abs
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -287,6 +301,8 @@ fun HomeRoute(
                                 tracks = state.recent,
                                 reduceMotion = reduceMotion,
                                 onPlay = { track -> viewModel.playFromHome(track.id) },
+                                onPlayNext = { track -> viewModel.playNext(track.id) },
+                                onAddToQueue = { track -> viewModel.addToQueue(track.id) },
                             )
                         }
                     }
@@ -863,12 +879,83 @@ private fun FeaturedRecommendations(
     }
 }
 
+/** Same directional actions and threshold as Library; the Home row retains its own layout. */
+@Composable
+internal fun RecentTrackSwipe(
+    modifier: Modifier = Modifier,
+    reduceMotion: Boolean = false,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    val threshold = with(density) { 75.dp.toPx() }
+    val maximum = with(density) { 300.dp.toPx() }
+    val haptics = rememberMeowzixHaptics()
+    val playNext by rememberUpdatedState(onPlayNext)
+    val addToQueue by rememberUpdatedState(onAddToQueue)
+    var offset by remember { mutableFloatStateOf(0f) }
+    var dragging by remember { mutableStateOf(false) }
+    val visualOffset by animateFloatAsState(
+        targetValue = offset,
+        animationSpec = if (dragging || reduceMotion) snap() else tween(190),
+        label = "recent-track-swipe",
+    )
+    Box(
+        modifier.fillMaxWidth().clipToBounds()
+            .semantics {
+                customActions = listOf(
+                    CustomAccessibilityAction("Play next") { playNext(); true },
+                    CustomAccessibilityAction("Add to queue") { addToQueue(); true },
+                )
+            }
+            .pointerInput(threshold, maximum, haptics) {
+                detectHorizontalDragGestures(
+                    onDragStart = { dragging = true },
+                    onHorizontalDrag = { change, amount ->
+                        change.consume()
+                        val next = (offset + amount).coerceIn(-maximum, maximum)
+                        if (abs(offset) < threshold && abs(next) >= threshold) {
+                            haptics.perform(MeowzixHapticCue.Threshold)
+                        }
+                        offset = next
+                    },
+                    onDragCancel = { dragging = false; offset = 0f },
+                    onDragEnd = {
+                        val released = offset
+                        dragging = false
+                        offset = 0f
+                        when {
+                            released >= threshold -> playNext()
+                            released <= -threshold -> addToQueue()
+                        }
+                    },
+                )
+            },
+    ) {
+        StagedSwipeReveal(
+            offsetPx = visualOffset,
+            primaryLabel = if (visualOffset >= 0f) "Play next" else "Add to queue",
+            primaryIcon = if (visualOffset >= 0f) Icons.Rounded.PlaylistPlay else Icons.Rounded.PlaylistAdd,
+        )
+        Box(
+            Modifier.fillMaxWidth().graphicsLayer {
+                translationX = visualOffset
+                shape = RoundedCornerShape(18.dp)
+                clip = true
+            },
+        ) { content() }
+    }
+}
+
 @Composable
 private fun RecentGlassList(
     hazeState: HazeState,
     tracks: List<Track>,
     reduceMotion: Boolean,
     onPlay: (Track) -> Unit,
+    onPlayNext: (Track) -> Unit,
+    onAddToQueue: (Track) -> Unit,
 ) {
     Column {
         HomeSectionHeading(
@@ -889,37 +976,45 @@ private fun RecentGlassList(
             Column(Modifier.padding(vertical = 5.dp)) {
                 tracks.take(5).forEach { track ->
                     key(track.id) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(if (reduceMotion) Modifier else Modifier.animateBounds(this@LookaheadScope))
-                            .clickable { onPlay(track) }
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    RecentTrackSwipe(
+                        modifier = Modifier.then(
+                            if (reduceMotion) Modifier else Modifier.animateBounds(this@LookaheadScope),
+                        ),
+                        reduceMotion = reduceMotion,
+                        onPlayNext = { onPlayNext(track) },
+                        onAddToQueue = { onAddToQueue(track) },
                     ) {
-                        TrackArtwork(track.artworkRef, track.title, 54.dp)
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                track.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                track.artist ?: "Unknown artist",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.53f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onPlay(track) }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TrackArtwork(track.artworkRef, track.title, 54.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    track.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    track.artist ?: "Unknown artist",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.53f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(
+                                Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.70f),
                             )
                         }
-                        Icon(
-                            Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.70f),
-                        )
                     }
                     }
                 }

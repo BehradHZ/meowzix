@@ -283,6 +283,8 @@ class UnifiedSettingsViewModel @Inject constructor(
     fun setCrossfadeSeconds(value: Int) = launch { settings.setCrossfadeDurationSeconds(value) }
     fun setVolumeButtonTrackNavigationEnabled(enabled: Boolean) =
         launch { settings.setVolumeButtonTrackNavigationEnabled(enabled) }
+    fun setSkipPlayedQueueHistory(enabled: Boolean) =
+        launch { settings.setSkipPlayedQueueHistory(enabled) }
     fun setSleepTimerFadeEnabled(value: Boolean) = launch { settings.setSleepTimerFadeEnabled(value) }
     fun setSleepTimerMinutes(minutes: Int) = launch {
         val bounded = minutes.coerceIn(5, 180)

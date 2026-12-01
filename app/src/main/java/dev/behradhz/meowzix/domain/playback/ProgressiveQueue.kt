@@ -189,7 +189,7 @@ class ProgressiveQueue @Inject constructor() {
         trackIds.clear()
         trackIds.addAll(tracks.map(PlayableTrack::id))
         currentIndex = before.lastIndex
-        generatedStartBaseline = (0..currentIndex).count { origins[it] == QueueItemOrigin.GENERATED }
+        generatedStartBaseline = (0..currentIndex).count(::isGeneratedContextEntry)
         smartRerankAllowed = mode == PlaybackMode.SMART_SHUFFLE
         // Playback selection is not a pending manual Queue insertion.
         playbackMode = mode
@@ -219,6 +219,8 @@ class ProgressiveQueue @Inject constructor() {
         requestedGroups: List<QueueGroup> = emptyList(),
         requestedExplorationOccurrences: Set<UUID> = emptySet(),
         requestedPendingExplorationTrackIds: Set<UUID> = emptySet(),
+        requestedConsumedOccurrenceIds: Set<UUID> = emptySet(),
+        requestedFixedCurrentOccurrenceId: UUID? = null,
     ): Boolean {
         clearResearchAttribution()
         clearExplorationAttribution()
@@ -250,6 +252,7 @@ class ProgressiveQueue @Inject constructor() {
         consumedFixedOccurrences.clear()
         occurrenceIds.clear()
         occurrenceIds.addAll(restored.map { it.occurrenceId })
+        consumedFixedOccurrences.addAll(requestedConsumedOccurrenceIds.intersect(occurrenceIds.toSet()))
         groupIds.clear()
         groupIds.addAll(restored.map { it.groupId })
         groups.clear()
@@ -261,7 +264,14 @@ class ProgressiveQueue @Inject constructor() {
             ?: indexedRestored.indexOfFirst { it.first > requested }.takeIf { it >= 0 }
             ?: tracks.lastIndex
         for (index in currentIndex + 1 until tracks.size) {
-            if (origins[index] == QueueItemOrigin.MANUAL) fixedOccurrences += occurrenceIds[index]
+            if (origins[index] == QueueItemOrigin.MANUAL && occurrenceIds[index] !in consumedFixedOccurrences) {
+                fixedOccurrences += occurrenceIds[index]
+            }
+        }
+        if (requestedFixedCurrentOccurrenceId == occurrenceIds[currentIndex] &&
+            origins[currentIndex] == QueueItemOrigin.MANUAL && requestedFixedCurrentOccurrenceId !in consumedFixedOccurrences
+        ) {
+            fixedOccurrences += occurrenceIds[currentIndex]
         }
         // Previous entries belong to history. Preserve explicit provenance on
         // the selected entry, but never treat it as a pending fixed occurrence.
@@ -277,9 +287,7 @@ class ProgressiveQueue @Inject constructor() {
         sourceTrackIds = sourceIds.toList()
         pendingGeneratedIds = pendingIds.toList()
         generatedStarted = generatedStartedCount.coerceAtLeast(0)
-        generatedStartBaseline = ((0..currentIndex).count {
-            origins[it] == QueueItemOrigin.GENERATED
-        } - generatedStarted).coerceAtLeast(0)
+        generatedStartBaseline = ((0..currentIndex).count(::isGeneratedContextEntry) - generatedStarted).coerceAtLeast(0)
         if (mode == PlaybackMode.SMART_SHUFFLE) {
             explorationOccurrences.addAll(requestedExplorationOccurrences)
             pendingExplorationTrackIds.addAll(requestedPendingExplorationTrackIds)
@@ -616,6 +624,7 @@ class ProgressiveQueue @Inject constructor() {
         origins.removeAt(index)
         val removedOccurrence = occurrenceIds.removeAt(index)
         fixedOccurrences.remove(removedOccurrence)
+        consumedFixedOccurrences.remove(removedOccurrence)
         researchOccurrences.remove(removedOccurrence)
         groupIds.removeAt(index)
         pruneGroups()
@@ -824,7 +833,7 @@ class ProgressiveQueue @Inject constructor() {
         generationEpoch++
         generatedRefillInFlight = null
         generatedStarted = 0
-        generatedStartBaseline = (0..currentIndex).count { origins[it] == QueueItemOrigin.GENERATED }
+        generatedStartBaseline = (0..currentIndex).count(::isGeneratedContextEntry)
         smartRerankAllowed = mode == PlaybackMode.SMART_SHUFFLE
         nextGenerationAt = 90
         materializedStartIndex = materializedStartIndex.coerceIn(0, currentIndex)
@@ -951,15 +960,17 @@ class ProgressiveQueue @Inject constructor() {
         }
     }
 
+    private fun isGeneratedContextEntry(index: Int): Boolean =
+        origins[index] == QueueItemOrigin.GENERATED && occurrenceIds[index] !in consumedFixedOccurrences
+
     private fun noteGeneratedTransition(destination: Int) {
         if (destination <= currentIndex) return
         // Even a manual transition commits the Next ordering for this listening cycle.
         smartRerankAllowed = false
-        if (!generationEnabled || origins[destination] != QueueItemOrigin.GENERATED) return
+        if (!generationEnabled || !isGeneratedContextEntry(destination)) return
         // Exclude the originally selected song and earlier history from the 90-song
         // threshold, including when jumping directly past it or crossing manual Queue.
-        val completed = (0..destination).count { origins[it] == QueueItemOrigin.GENERATED } -
-            generatedStartBaseline
+        val completed = (0..destination).count(::isGeneratedContextEntry) - generatedStartBaseline
         generatedStarted = maxOf(generatedStarted, completed.coerceAtLeast(0))
     }
 
@@ -1178,6 +1189,8 @@ class ProgressiveQueue @Inject constructor() {
             revision = revision,
             explorationOccurrences = explorationOccurrences.toSet(),
             pendingExplorationTrackIds = pendingExplorationTrackIds.toSet(),
+            consumedFixedOccurrenceIds = consumedFixedOccurrences.toSet(),
+            fixedCurrentOccurrenceId = occurrenceIds[currentIndex].takeIf { it in fixedOccurrences },
         )
     }
 
@@ -1294,4 +1307,11 @@ data class ProgressiveQueueSnapshot(
     val revision: Long,
     val explorationOccurrences: Set<UUID> = emptySet(),
     val pendingExplorationTrackIds: Set<UUID> = emptySet(),
-)
+    val consumedFixedOccurrenceIds: Set<UUID> = emptySet(),
+    val fixedCurrentOccurrenceId: UUID? = null,
+) {
+    /** Only consumed manual occurrences behind the cursor; never match by track ID. */
+    fun consumedHistoryIndices(enabled: Boolean): List<Int> =
+        if (!enabled || consumedFixedOccurrenceIds.isEmpty()) emptyList()
+        else (currentIndex - 1 downTo 0).filter { occurrenceIds[it] in consumedFixedOccurrenceIds }
+}

@@ -192,6 +192,7 @@ data class PlaybackPreferenceSettings(
     val sleepTimerLastMode: SleepTimerPresetMode = SleepTimerPresetMode.DURATION,
     val sleepTimerLastMinutes: Int = 30,
     val volumeButtonTrackNavigationEnabled: Boolean = false,
+    val skipPlayedQueueHistory: Boolean = false,
 )
 
 data class RecommendationPreferenceSettings(
@@ -253,6 +254,7 @@ interface SettingsRepository {
     suspend fun setResumeOnLaunch(enabled: Boolean)
     suspend fun setResumeAfterExternalAudio(enabled: Boolean)
     suspend fun setVolumeButtonTrackNavigationEnabled(enabled: Boolean)
+    suspend fun setSkipPlayedQueueHistory(enabled: Boolean) {}
     suspend fun setPauseOnMicrophoneRecording(enabled: Boolean) {}
     suspend fun setPlaybackSpeed(speed: Float) {}
     suspend fun setLiveSongCardEnabled(enabled: Boolean)

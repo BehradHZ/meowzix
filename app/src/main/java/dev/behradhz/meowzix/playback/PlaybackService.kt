@@ -81,6 +81,8 @@ import dev.behradhz.meowzix.domain.playback.SleepTimerTerminationReason
 import dev.behradhz.meowzix.domain.settings.SettingsRepository
 import dev.behradhz.meowzix.feature.telegram.TelegramForwardActivity
 import dev.behradhz.meowzix.playback.persistence.PersistedPlaybackSession
+import dev.behradhz.meowzix.playback.persistence.withoutConsumedQueueHistory
+import dev.behradhz.meowzix.domain.playback.ProgressiveQueueSnapshot
 import dev.behradhz.meowzix.playback.persistence.PlaybackStateStore
 import dev.behradhz.meowzix.widget.PlaybackWidgetProvider
 import dev.behradhz.meowzix.widget.PlaybackWidgetSnapshotStore
@@ -294,6 +296,7 @@ class PlaybackService : MediaLibraryService() {
     private var deferredQueueRestoreJob: Job? = null
     private var isChangingQueueCycle = false
     private var isExpandingWindow = false
+    private var skipPlayedQueueHistory = false
     private var currentFavorite = false
     private var lastTransitionOccurrenceId: UUID? = null
     private var normalizationEnabled = false
@@ -945,6 +948,10 @@ class PlaybackService : MediaLibraryService() {
 
         serviceScope.launch {
             settingsRepository.playbackPreferenceSettings.collect { preferences ->
+                if (skipPlayedQueueHistory != preferences.skipPlayedQueueHistory) {
+                    skipPlayedQueueHistory = preferences.skipPlayedQueueHistory
+                    if (skipPlayedQueueHistory) expandProgressiveWindow()
+                }
                 if (liveSongCardEnabled != preferences.liveSongCardEnabled) {
                     liveSongCardEnabled = preferences.liveSongCardEnabled
                     if (!liveSongCardEnabled) liveSongTransitionRetry.cancel()
@@ -1618,9 +1625,34 @@ class PlaybackService : MediaLibraryService() {
         return occurrences == 1 && progressiveQueue.updateCurrent(mediaId)
     }
 
+    /** Remove historical manual entries from the shared logical and Media3 timelines.
+     * All Previous controls then follow the regular listening order without a UI-specific override.
+     */
+    private fun pruneConsumedQueueHistory(snapshot: ProgressiveQueueSnapshot) {
+        val removed = snapshot.consumedHistoryIndices(skipPlayedQueueHistory)
+        if (removed.isEmpty()) return
+        val start = snapshot.materializedStartIndex
+        if (player.mediaItemCount != snapshot.materializedEndExclusive - start ||
+            player.currentMediaItemIndex != snapshot.currentIndex - start
+        ) return
+        // Verify every materialized occurrence before changing either timeline. Descending
+        // indices preserve the window mapping even when several manual songs just played.
+        if (removed.any { index ->
+                index >= start &&
+                    player.getMediaItemAt(index - start).queueOccurrenceId() != snapshot.occurrenceIds[index]
+            }
+        ) return
+        for (index in removed) {
+            if (progressiveQueue.removeOccurrence(snapshot.occurrenceIds[index]) && index >= start) {
+                player.removeMediaItem(index - start)
+            }
+        }
+        schedulePersist()
+    }
+
     private fun expandProgressiveWindow() {
         if (isExpandingWindow || player.mediaItemCount == 0) return
-        val snapshot = progressiveQueue.snapshot() ?: return
+        if (progressiveQueue.snapshot() == null) return
         if (!syncLogicalCurrentFromPlayer()) {
             // A transient Media3 timeline mismatch must never discard the logical queue.
             Log.w(TAG, "Media3 window/current item mismatch; preserving the queue")
@@ -1628,6 +1660,8 @@ class PlaybackService : MediaLibraryService() {
         }
         isExpandingWindow = true
         try {
+            val snapshot = progressiveQueue.snapshot() ?: return
+            pruneConsumedQueueHistory(snapshot)
             val removeCount = progressiveQueue.trimMaterializedHistory()
             if (removeCount > 0 && removeCount <= player.currentMediaItemIndex) {
                 player.removeMediaItems(0, removeCount)
@@ -2326,6 +2360,7 @@ class PlaybackService : MediaLibraryService() {
         runCatching { equalizer.attachToAudioSession(incoming.audioSessionId) }
         runCatching { audioVisualizer.analyze(incoming.currentMediaItem?.localConfiguration?.uri?.toString()) }
         syncLogicalCurrentFromPlayer()
+        if (skipPlayedQueueHistory) expandProgressiveWindow()
         refreshFavoriteState()
         refreshMediaButtons()
         schedulePersist()
@@ -2588,7 +2623,9 @@ class PlaybackService : MediaLibraryService() {
      */
     private suspend fun restoreSession() {
         // Codec decoding and merge-journal reads must not run on the UI thread.
-        val saved = withContext(Dispatchers.IO) { stateStore.load() }
+        val loaded = withContext(Dispatchers.IO) { stateStore.load() }
+        skipPlayedQueueHistory = settingsRepository.playbackPreferenceSettings.first().skipPlayedQueueHistory
+        val saved = if (skipPlayedQueueHistory) loaded.withoutConsumedQueueHistory() else loaded
         if (player.mediaItemCount != 0 || saved.items.isEmpty()) {
             isRestoring = false
             return
@@ -2715,6 +2752,12 @@ class PlaybackService : MediaLibraryService() {
             },
             generatedStartedCount = saved.generatedStarted,
             nextGenerationThreshold = saved.nextGenerationAt,
+            requestedConsumedOccurrenceIds = saved.consumedFixedOccurrenceIds.mapNotNull {
+                runCatching { UUID.fromString(it) }.getOrNull()
+            }.toSet(),
+            requestedFixedCurrentOccurrenceId = saved.fixedCurrentOccurrenceId?.let {
+                runCatching { UUID.fromString(it) }.getOrNull()
+            },
             requestedExplorationOccurrences = saved.explorationOccurrenceIds.mapNotNull {
                 runCatching { UUID.fromString(it) }.getOrNull()
             }.toSet(),
@@ -2734,6 +2777,7 @@ class PlaybackService : MediaLibraryService() {
         // This only replaces upcoming items. It never resets Media3's current item,
         // playWhenReady, playback position or audio decoder.
         syncProgressiveFutureInPlace()
+        if (skipPlayedQueueHistory) expandProgressiveWindow()
         refreshMediaButtons()
         refreshPlaybackWidget()
         schedulePersist()
@@ -2810,6 +2854,8 @@ class PlaybackService : MediaLibraryService() {
                 pendingMediaIds = logical?.pendingGeneratedIds?.map(UUID::toString).orEmpty(),
                 generatedStarted = logical?.generatedStarted ?: 0,
                 nextGenerationAt = logical?.nextGenerationAt ?: 90,
+                consumedFixedOccurrenceIds = logical?.consumedFixedOccurrenceIds?.map(UUID::toString)?.toSet().orEmpty(),
+                fixedCurrentOccurrenceId = logical?.fixedCurrentOccurrenceId?.toString(),
                 explorationOccurrenceIds = logical?.explorationOccurrences?.map(UUID::toString)?.toSet().orEmpty(),
                 pendingExplorationMediaIds = logical?.pendingExplorationTrackIds?.map(UUID::toString)?.toSet().orEmpty(),
             ),

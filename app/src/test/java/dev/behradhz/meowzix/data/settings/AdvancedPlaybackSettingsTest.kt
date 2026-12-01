@@ -15,6 +15,7 @@ class AdvancedPlaybackSettingsTest {
     fun advancedPlaybackDefaultsAreSafeAndNeutral() {
         val settings = PlaybackPreferenceSettings()
         assertFalse(settings.loudnessNormalizationEnabled)
+        assertFalse(settings.skipPlayedQueueHistory)
         assertEquals(0, settings.crossfadeDurationSeconds)
         assertTrue(settings.sleepTimerFadeEnabled)
         assertEquals(SleepTimerPresetMode.DURATION, settings.sleepTimerLastMode)
