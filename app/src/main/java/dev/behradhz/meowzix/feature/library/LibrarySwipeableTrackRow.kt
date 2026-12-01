@@ -100,6 +100,7 @@ import kotlin.math.abs
 internal data class LibraryRecommendationActions(
     val continueVibe: (UUID) -> Unit,
     val why: (UUID) -> Unit,
+    val whyOccurrence: ((UUID, UUID) -> Unit)? = null,
 )
 
 internal val LocalLibraryRecommendationActions =

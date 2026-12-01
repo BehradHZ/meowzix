@@ -189,6 +189,7 @@ fun QueueRoute(
         LocalLibraryRecommendationActions provides LibraryRecommendationActions(
             continueVibe = recommendationActions::continueVibe,
             why = recommendationActions::why,
+            whyOccurrence = { trackId, occurrenceId -> recommendationActions.whyForOccurrence(trackId, occurrenceId) },
         ),
         LocalLibraryTrackToolsActions provides LibraryTrackToolsActions(
             editMetadata = libraryTools::openMetadata,
@@ -1843,7 +1844,13 @@ private fun SwipeableQueueItem(
                             onContinueVibe = { recommendationActions?.continueVibe?.invoke(item.id) },
                             onEditMetadata = { trackToolsActions?.editMetadata?.invoke(item.id) },
                             onManageDuplicates = { trackToolsActions?.manageDuplicates?.invoke(item.id) },
-                            onWhy = { recommendationActions?.why?.invoke(item.id) },
+                            onWhy = {
+                                recommendationActions?.let { actions ->
+                                    val occurrenceAction = actions.whyOccurrence
+                                    if (occurrenceAction != null) occurrenceAction(item.id, item.occurrenceId)
+                                    else actions.why(item.id)
+                                }
+                            },
                             onRemoveFromLocations = onRemoveTrack,
                             canRemoveOffline = download != null &&
                                 download.status != dev.behradhz.meowzix.domain.downloads.DownloadStatus.CANCELED,

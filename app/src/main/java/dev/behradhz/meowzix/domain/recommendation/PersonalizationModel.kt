@@ -49,7 +49,28 @@ data class ModelTrackScore(
     val expectedReward: Double,
     val uncertainty: Double,
     val contributions: List<FeatureContribution> = emptyList(),
-)
+    val featureEvidence: LinearFeatureEvidence? = null,
+) {
+    val hasPositiveContribution: Boolean get() = featureEvidence?.hasPositiveContribution ?: contributions.isNotEmpty()
+    fun detailedContributions(): List<FeatureContribution> = featureEvidence?.strongestSigned() ?: contributions
+}
+
+/** References immutable per-batch coefficients and per-track feature vector. No sorting or
+ * per-feature objects until a consumer asks for them. The coefficient array is a ranker copy. */
+class LinearFeatureEvidence(private val coefficients: DoubleArray, private val values: DoubleArray) {
+    val hasPositiveContribution: Boolean get() = values.indices.any { coefficients[it] * values[it] > 0.01 }
+    private fun terms() = values.mapIndexed { i, value ->
+        FeatureContribution(RecommendationFeatureSchemaV3.names[i], coefficients[i] * value)
+    }
+    private val positive by lazy { terms().filter { it.value > 0.01 }.sortedByDescending { it.value }.take(8) }
+    private val signed by lazy { terms().filter { kotlin.math.abs(it.value) > 0.01 }
+        .sortedByDescending { kotlin.math.abs(it.value) }.take(8) }
+    fun strongestSigned(): List<FeatureContribution> = signed
+    fun positiveView(): List<FeatureContribution> = object : AbstractList<FeatureContribution>() {
+        override val size: Int get() = positive.size
+        override fun get(index: Int): FeatureContribution = positive[index]
+    }
+}
 
 data class TrainingSample(
     val trackId: UUID,

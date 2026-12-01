@@ -43,6 +43,10 @@ data class ScoreBreakdown(
     val artistPenalty: Double,
     val sessionSkipPenalty: Double,
     val learnedPreference: Double? = null,
+    val appliedExplorationBonus: Double = 0.0,
+    val learnedAdjustment: Double = 0.0,
+    val feedbackAdjustment: Double = 0.0,
+    val learnedWeight: Double = 0.0,
 ) {
     fun explanation(): List<String> = buildList {
         if (learnedPreference != null && learnedPreference > 0.65) add("learned preference for this context")
@@ -59,6 +63,7 @@ data class SmartQueue(val trackIds: List<UUID>, val explanations: Map<UUID, Scor
     val researchDecision: ResearchDecisionReference? = null,
     /** Explicit exploration choices in this ranking, not merely tracks with an exploration bonus. */
     val explorationTrackIds: Set<UUID> = emptySet(),
+    val decisionSnapshots: Map<UUID, RecommendationDecisionSnapshot> = emptyMap(),
 )
 
 interface RecommendationEngine {
@@ -74,6 +79,8 @@ interface RecommendationEngine {
             ?.items.orEmpty()
     suspend fun continueTheVibe(anchorTrackId: UUID, limit: Int = 15): List<RecommendationItem>
     suspend fun whyThisSong(trackId: UUID): List<RecommendationReason>
+    /** On-demand assessment, never represented as a historical queue decision. */
+    suspend fun assessTrack(trackId: UUID): RecommendationDecisionSnapshot? = null
     suspend fun generate(
         allowedTrackIds: List<UUID>? = null,
         currentTrackId: UUID? = null,

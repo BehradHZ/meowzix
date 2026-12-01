@@ -10,6 +10,7 @@ import dev.behradhz.meowzix.ui.components.GlassLazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,7 +32,7 @@ fun RecommendationReason.label(): String = when (this) {
     RecommendationReason.SIMILAR_ARTIST -> "From an artist you've been listening to"
     RecommendationReason.SIMILAR_ALBUM -> "From the same album as your listening anchor"
     RecommendationReason.SIMILAR_AUDIO_PROFILE -> "Its sound is similar to your listening anchor"
-    RecommendationReason.UNDER_EXPLORED -> "Exploring a less-played track"
+    RecommendationReason.UNDER_EXPLORED -> "This song has little listening history"
     RecommendationReason.HIGH_MODEL_CONFIDENCE -> "Fits your current listening pattern"
     RecommendationReason.DISCOVERY_PICK -> "A discovery pick to explore your library"
     RecommendationReason.AVOIDED_RECENT_REPETITION -> "Adds variety to your recent listening"
@@ -69,6 +70,9 @@ fun RecommendationActionButtons(trackId: UUID, modifier: Modifier = Modifier, vi
 @Composable
 fun RecommendationActionDialogs(viewModel: RecommendationActionsViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    DisposableEffect(viewModel) {
+        onDispose { if (!viewModel.state.value.inlineWhy) viewModel.dismiss() }
+    }
     // The anchored player menu owns inline explanations. Never stack an AlertDialog on top.
     if (state.inlineWhy) return
     RecommendationActionContent(
@@ -104,7 +108,7 @@ fun RecommendationInlineWhyContent(
     ) {
         if (state.showInsights) {
             Text(
-                "Calculated only from data stored on this device. These observational metrics do not establish causality.",
+                "Song-specific evidence from this device. Selection-time data is distinguished from current assessments.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -128,15 +132,14 @@ fun RecommendationInlineWhyContent(
                 state.error != null -> Text(state.error, color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.padding(horizontal = 8.dp))
                 else -> {
-                    state.reasons.ifEmpty { listOf(RecommendationReason.INSUFFICIENT_EVIDENCE) }
-                        .take(4).forEach { reason ->
-                            Text("• " + reason.label(), style = MaterialTheme.typography.bodySmall,
+                    state.summaryLines().forEach { reason ->
+                            Text("• " + reason, style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.padding(horizontal = 8.dp))
                         }
                 }
             }
             Text(
-                "Based on your listening on this device.",
+                state.decisionStatus ?: "Based on your listening on this device.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 8.dp),
@@ -180,8 +183,9 @@ fun RecommendationInlineWhyContent(
             }
             TextButton(
                 onClick = openInsights,
+                enabled = !state.loading && state.error == null,
                 modifier = Modifier.fillMaxWidth().testTag("player-why-insights"),
-            ) { Text("Local insights") }
+            ) { Text("Detailed insights") }
         }
     }
 }
@@ -217,9 +221,10 @@ fun RecommendationActionContent(
     if (state.showInsights) {
         ModalBottomSheet(onDismissRequest = dismiss) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-                Text("Local recommendation insights", style = MaterialTheme.typography.headlineSmall)
+                Text(if (state.why) "Detailed insights" else "Local recommendation insights", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "Calculated only from data stored on this device. Observational metrics do not prove causal improvement.",
+                    if (state.why) "Song-specific evidence from this device." else
+                        "Calculated only from data stored on this device. Observational metrics do not prove causal improvement.",
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(vertical = 8.dp),
                 )
@@ -271,10 +276,10 @@ fun RecommendationActionContent(
                 when {
                     state.loading -> CircularProgressIndicator()
                     state.error != null -> Text(state.error)
-                    else -> state.reasons.ifEmpty { listOf(RecommendationReason.INSUFFICIENT_EVIDENCE) }.take(4).forEach { Text(it.label()) }
+                    else -> state.summaryLines().forEach { Text(it) }
                 }
-                Text("Personalized on this device from your listening.", style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = openInsights) { Text("Local insights") }
+                Text(state.decisionStatus ?: "Personalized on this device from your listening.", style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = openInsights, enabled = !state.loading && state.error == null) { Text("Detailed insights") }
                 FeedbackActions(state.trackId, moreLikeThis, suggestLess, snooze)
             }
         },

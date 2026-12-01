@@ -41,6 +41,7 @@ data class RankedRecommendationCandidate(
     val recent: RecentPositiveEvidence = RecentPositiveEvidence(),
     val artistAffinity: Double = 0.0,
     val breakdown: ScoreBreakdown,
+    val modelScore: ModelTrackScore? = null,
 )
 
 /** Single post-model ranking contract for recommendations and Smart Shuffle. */
@@ -68,8 +69,8 @@ object RecommendationRanking {
             .coerceIn(0.0, RecommendationConfig.MAX_EXPLORATION_BONUS)
         val explicit = (if (feedback.moreLikeThis) MORE_LIKE_BONUS else 0.0) -
             (if (feedback.suggestLess) SUGGEST_LESS_PENALTY else 0.0)
-        val total = base.total - 0.10 * base.exploration + exploration +
-            0.70 * blend * (learnedPreference - heuristicPreference) + explicit
+        val learnedAdjustment = 0.70 * blend * (learnedPreference - heuristicPreference)
+        val total = base.total - 0.10 * base.exploration + exploration + learnedAdjustment + explicit
         val reasons = buildList {
             if (feedback.moreLikeThis) add(RecommendationReason.EXPLICIT_MORE_LIKE)
             if (candidate.time.starts >= 3 && base.timeAffinity > base.globalAffinity + 0.03) add(RecommendationReason.STRONG_CURRENT_TIME_AFFINITY)
@@ -77,13 +78,14 @@ object RecommendationRanking {
             if (candidate.favorite) add(RecommendationReason.FAVORITE)
             if (candidate.lastPlayedAt != null && base.recencyPenalty == 0.0) add(RecommendationReason.NOT_PLAYED_RECENTLY)
             if (candidate.artist != null && candidate.recentArtistDistance == null && context.recentArtistIds.any(String::isNotBlank)) add(RecommendationReason.AVOIDED_RECENT_REPETITION)
-            if (model != null && blend > 0.0 && model.uncertainty < 0.5 && model.expectedReward > 0.0 && model.contributions.isNotEmpty()) add(RecommendationReason.HIGH_MODEL_CONFIDENCE)
+            if (model != null && blend > 0.0 && model.uncertainty < 0.5 && model.expectedReward > 0.0 && model.hasPositiveContribution) add(RecommendationReason.HIGH_MODEL_CONFIDENCE)
             if (candidate.global.starts <= 3 && exploration > 0.025) add(RecommendationReason.DISCOVERY_PICK)
             if (isEmpty()) add(if (candidate.global.starts <= 3) RecommendationReason.UNDER_EXPLORED else RecommendationReason.INSUFFICIENT_EVIDENCE)
         }.take(4)
         return TrackScore(candidate.trackId, model?.expectedReward ?: (heuristicPreference * 2.0 - 1.0), uncertainty, total, reasons) to
             base.copy(total = total, exploration = if (explorationPercent > 0) base.exploration else 0.0,
-                learnedPreference = model?.let { learnedPreference })
+                learnedPreference = model?.let { learnedPreference }, appliedExplorationBonus = exploration,
+                learnedAdjustment = learnedAdjustment, feedbackAdjustment = explicit, learnedWeight = blend)
     }
 }
 

@@ -7,7 +7,10 @@ import dev.behradhz.meowzix.core.model.Track
 import dev.behradhz.meowzix.domain.library.MusicLibraryRepository
 import dev.behradhz.meowzix.domain.playback.PlaybackMode
 import dev.behradhz.meowzix.domain.playback.QueueRepository
+import dev.behradhz.meowzix.domain.playback.ProgressiveQueue
 import dev.behradhz.meowzix.domain.recommendation.PersonalizationMaintenance
+import dev.behradhz.meowzix.domain.recommendation.PersonalizationModel
+import dev.behradhz.meowzix.domain.recommendation.RecommendationDecisionSnapshot
 import dev.behradhz.meowzix.domain.recommendation.RecommendationEngine
 import dev.behradhz.meowzix.domain.recommendation.RecommendationFeedbackAction
 import dev.behradhz.meowzix.domain.recommendation.RecommendationFeedbackRepository
@@ -18,6 +21,7 @@ import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -39,6 +43,9 @@ data class RecommendationActionState(
     val showInsights: Boolean = false,
     val insightsLoading: Boolean = false,
     val insightsText: String? = null,
+    val decision: RecommendationDecisionSnapshot? = null,
+    val decisionStatus: String? = null,
+    val insightDecision: RecommendationDecisionSnapshot? = null,
 )
 
 @HiltViewModel
@@ -49,30 +56,57 @@ class RecommendationActionsViewModel @Inject constructor(
     private val feedback: RecommendationFeedbackRepository,
     private val maintenance: PersonalizationMaintenance,
     private val settings: SettingsRepository,
+    private val progressiveQueue: ProgressiveQueue,
+    private val model: PersonalizationModel,
 ) : ViewModel() {
     private val _state = MutableStateFlow(RecommendationActionState())
     val state = _state.asStateFlow()
     private var load: Job? = null
+    // One finished report per ViewModel; immutable decision identity prevents cross-occurrence reuse.
+    private var lastDetailedDecision: RecommendationDecisionSnapshot? = null
+    private var lastDetailedText: String? = null
 
     fun why(trackId: UUID, reasons: List<RecommendationReason>? = null, inlineMenu: Boolean = false) =
         open(trackId, true, reasons, inlineWhy = inlineMenu)
+    fun whyForOccurrence(trackId: UUID, occurrenceId: UUID?, inlineMenu: Boolean = false) =
+        open(trackId, true, inlineWhy = inlineMenu, queueEntry = true, occurrenceId = occurrenceId)
     fun continueVibe(trackId: UUID) = open(trackId, false)
 
     fun openInsights() {
-        load?.cancel()
         val previous = _state.value
-        _state.value = if (previous.inlineWhy) {
-            previous.copy(showInsights = true, insightsLoading = true, insightsText = null, error = null)
+        if (previous.loading || previous.insightsLoading) return
+        load?.cancel()
+        _state.value = if (previous.why) {
+            previous.copy(showInsights = true, insightsLoading = true, error = null)
         } else {
             RecommendationActionState(showInsights = true, insightsLoading = true)
         }
         load = viewModelScope.launch {
-            _state.value = try {
-                _state.value.copy(insightsLoading = false, insightsText = maintenance.debugReport())
+            try {
+                val trackId = previous.trackId
+                val decision = if (previous.why && trackId != null &&
+                    settings.recommendationPreferenceSettings.first().smartRecommendationsEnabled) {
+                    val saved = previous.insightDecision ?: previous.decision
+                    saved?.takeIf { it.historyFloorVersion == model.state().historyFloorVersion }
+                        ?: engine.assessTrack(trackId)
+                } else null
+                val report = when {
+                    !previous.why -> maintenance.debugReport()
+                    decision == null -> "No saved decision or current assessment is available for this song."
+                    decision === lastDetailedDecision && lastDetailedText != null -> requireNotNull(lastDetailedText)
+                    else -> withContext(Dispatchers.Default) { decision.detailedReport() }
+                }
+                ensureActive()
+                if (decision != null) {
+                    lastDetailedDecision = decision
+                    lastDetailedText = report
+                }
+                _state.value = _state.value.copy(insightsLoading = false, insightsText = report, insightDecision = decision)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                _state.value.copy(insightsLoading = false, error = "Unable to build local insights.")
+                ensureActive()
+                _state.value = _state.value.copy(insightsLoading = false, error = "Unable to build local insights.")
             }
         }
     }
@@ -80,7 +114,7 @@ class RecommendationActionsViewModel @Inject constructor(
     fun closeInlineInsights() {
         if (!_state.value.inlineWhy) return
         load?.cancel()
-        _state.value = _state.value.copy(showInsights = false, insightsLoading = false, insightsText = null, error = null)
+        _state.value = _state.value.copy(showInsights = false, insightsLoading = false, error = null)
     }
 
     fun moreLikeThis(trackId: UUID) {
@@ -153,35 +187,60 @@ class RecommendationActionsViewModel @Inject constructor(
         feedbackNotice: String? = null,
         feedbackTrackId: UUID? = null,
         inlineWhy: Boolean = false,
+        queueEntry: Boolean = false,
+        occurrenceId: UUID? = null,
     ) {
         load?.cancel()
         _state.value = RecommendationActionState(trackId = trackId, loading = true, why = why,
             inlineWhy = inlineWhy, feedbackNotice = feedbackNotice, feedbackTrackId = feedbackTrackId)
+        // Capture the exact occurrence before any suspension; a duplicate track or a skip
+        // must not cause another occurrence's decision to be substituted.
+        val entry = occurrenceId?.let { id -> queue.queueState.value.items.firstOrNull { it.occurrenceId == id && it.id == trackId } }
+        val captured = if (queueEntry) progressiveQueue.recommendationDecision(occurrenceId, trackId) else null
         load = viewModelScope.launch {
             try {
-                val libraryTracks = withContext(Dispatchers.Default) { library.observeTracks().first().associateBy { it.id } }
-                val title = libraryTracks[trackId]?.title ?: "This song"
-                _state.value = if (why) RecommendationActionState(
-                    trackId = trackId,
-                    title = title,
-                    why = true,
-                    inlineWhy = inlineWhy,
-                    reasons = knownReasons ?: engine.whyThisSong(trackId),
-                    feedbackNotice = feedbackNotice,
-                    feedbackTrackId = feedbackTrackId,
-                ) else {
+                val title = entry?.title ?: library.trackById(trackId)?.title ?: "This song"
+                val result = if (why) {
+                    val enabled = settings.recommendationPreferenceSettings.first().smartRecommendationsEnabled
+                    val decision = when {
+                        !enabled -> null
+                        captured != null -> captured.takeIf { it.historyFloorVersion == model.state().historyFloorVersion }
+                        !queueEntry && knownReasons == null -> engine.assessTrack(trackId)
+                        else -> null
+                    }
+                    val recordedExploration = enabled && queueEntry && captured == null && entry?.selectedForExploration == true
+                    val reasons = when {
+                        !enabled -> emptyList()
+                        decision != null -> decision.reasons
+                        recordedExploration -> listOf(RecommendationReason.DISCOVERY_PICK)
+                        !queueEntry -> knownReasons.orEmpty().map {
+                            if (it == RecommendationReason.DISCOVERY_PICK) RecommendationReason.UNDER_EXPLORED else it
+                        }.distinct()
+                        else -> emptyList()
+                    }
+                    val status = when {
+                        !enabled -> "Smart recommendations are disabled."
+                        decision?.rank != null -> if (decision.selectedForExploration) "Exploration pick · At selection" else "Ranked pick · At selection"
+                        decision != null -> "Current assessment · Not a recorded selection"
+                        recordedExploration -> "Exploration pick · Original score unavailable"
+                        queueEntry -> "No saved recommendation decision for this queue entry."
+                        else -> "Recommendation evidence · Original selection not recorded"
+                    }
+                    RecommendationActionState(trackId = trackId, title = title, why = true, inlineWhy = inlineWhy,
+                        reasons = reasons, decision = decision, decisionStatus = status,
+                        feedbackNotice = feedbackNotice, feedbackTrackId = feedbackTrackId)
+                } else {
                     val ids = engine.continueTheVibe(trackId, 15).map { it.trackId }
-                    RecommendationActionState(
-                        trackId = trackId,
-                        title = title,
-                        tracks = ids.mapNotNull(libraryTracks::get),
-                        feedbackNotice = feedbackNotice,
-                        feedbackTrackId = feedbackTrackId,
-                    )
+                    val tracks = ids.mapNotNull { id -> ensureActive(); library.trackById(id) }
+                    RecommendationActionState(trackId = trackId, title = title, tracks = tracks,
+                        feedbackNotice = feedbackNotice, feedbackTrackId = feedbackTrackId)
                 }
+                ensureActive()
+                _state.value = result
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
+                ensureActive()
                 _state.value = RecommendationActionState(trackId = trackId, why = why, inlineWhy = inlineWhy,
                     error = "Unable to load suggestions. Try again.", feedbackNotice = feedbackNotice, feedbackTrackId = feedbackTrackId)
             }

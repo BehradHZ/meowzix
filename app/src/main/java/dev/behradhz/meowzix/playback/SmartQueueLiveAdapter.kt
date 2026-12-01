@@ -112,6 +112,7 @@ class SmartQueueLiveAdapter @Inject constructor(
         when (progressiveQueue.rerankGeneratedFuture(
             ranked.trackIds, captured.revision, researchDecision = ranked.researchDecision,
             explorationTrackIds = ranked.explorationTrackIds,
+            decisionSnapshots = ranked.decisionSnapshots,
         )) {
             SmartFutureRevisionResult.APPLIED -> syncMaterializedFuture(connected)
             SmartFutureRevisionResult.NO_CHANGE,

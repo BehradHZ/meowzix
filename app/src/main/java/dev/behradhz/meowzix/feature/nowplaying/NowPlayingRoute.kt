@@ -363,7 +363,9 @@ fun NowPlayingRoute(
                 onGoToArtist = onGoToArtist,
                 onWhyThisSong = {
                     state.currentTrack?.id?.let { trackId ->
-                        recommendationActions.why(trackId, inlineMenu = true)
+                        val occurrence = queueState.items.getOrNull(queueState.currentIndex)
+                            ?.takeIf { it.id == trackId }?.occurrenceId
+                        recommendationActions.whyForOccurrence(trackId, occurrence, inlineMenu = true)
                     }
                 },
                 onContinueVibe = {

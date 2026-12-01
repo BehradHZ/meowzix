@@ -56,10 +56,8 @@ class LocalLinearPersonalizationModel internal constructor(
                     require(candidate.schemaVersion == modelState.featureSchemaVersion)
                     RecommendationFeatureSchemaV3.validate(candidate.values)
                     val (reward, uncertainty) = ranker.predict(candidate.values)
-                    val contributions = candidate.values.mapIndexed { index, value ->
-                        FeatureContribution(RecommendationFeatureSchemaV3.names[index], coefficients[index] * value)
-                    }.filter { it.value > 0.01 }.sortedByDescending { it.value }.take(8)
-                    ModelTrackScore(candidate.trackId, reward, uncertainty, contributions)
+                    val evidence = LinearFeatureEvidence(coefficients, candidate.values)
+                    ModelTrackScore(candidate.trackId, reward, uncertainty, evidence.positiveView(), evidence)
                 }
             }
         }

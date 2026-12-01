@@ -39,6 +39,7 @@ import dev.behradhz.meowzix.domain.playback.buildLibraryPlaybackQueue
 import dev.behradhz.meowzix.domain.playback.QueueState
 import dev.behradhz.meowzix.domain.playback.RepeatMode
 import dev.behradhz.meowzix.domain.recommendation.RecommendationEngine
+import dev.behradhz.meowzix.domain.recommendation.RecommendationDecisionSnapshot
 import dev.behradhz.meowzix.domain.recommendation.ResearchDecisionReference
 import dev.behradhz.meowzix.domain.settings.SettingsRepository
 import java.time.Instant
@@ -673,6 +674,7 @@ class AndroidPlaybackController @Inject constructor(
                 val remaining = allIds.filterNot { it == expectedTrackId }
                 var researchDecision: ResearchDecisionReference? = null
                 var explorationTrackIds: Set<UUID> = emptySet()
+                var decisionSnapshots: Map<UUID, RecommendationDecisionSnapshot> = emptyMap()
                 val (orderedFuture, shuffleSeed) = runCatching {
                     when (activeMode) {
                         PlaybackMode.ORDERED -> remaining to null
@@ -721,6 +723,7 @@ class AndroidPlaybackController @Inject constructor(
                             if (recommendation == null) remaining to null else {
                                 researchDecision = recommendation.researchDecision
                                 explorationTrackIds = recommendation.explorationTrackIds
+                                decisionSnapshots = recommendation.decisionSnapshots
                                 SmartShuffleFutureOrder.completeLibraryCycle(
                                     remaining, recommendation.trackIds, recommendation.eligibleTrackIds,
                                 ) to null
@@ -765,6 +768,7 @@ class AndroidPlaybackController @Inject constructor(
                         seed = shuffleSeed,
                         researchDecision = researchDecision,
                         explorationTrackIds = explorationTrackIds,
+                        decisionSnapshots = decisionSnapshots,
                     )
                     if (accepted) {
                         syncProgressiveFutureInPlace(connected)
@@ -939,6 +943,7 @@ class AndroidPlaybackController @Inject constructor(
 
             var researchDecision: ResearchDecisionReference? = null
             var explorationTrackIds: Set<UUID> = emptySet()
+            var decisionSnapshots: Map<UUID, RecommendationDecisionSnapshot> = emptyMap()
             val (orderedIds, seed) = try {
                 when (mode) {
                     PlaybackMode.ORDERED -> {
@@ -974,6 +979,7 @@ class AndroidPlaybackController @Inject constructor(
                         )
                         researchDecision = smart.researchDecision
                         explorationTrackIds = smart.explorationTrackIds
+                        decisionSnapshots = smart.decisionSnapshots
                         SmartShuffleFutureOrder.order(
                             futureIds, smart.trackIds, smart.eligibleTrackIds,
                         ) to null
@@ -985,6 +991,7 @@ class AndroidPlaybackController @Inject constructor(
                 // Recommendation failure must not leave a one-item queue or pause playback.
                 researchDecision = null
                 explorationTrackIds = emptySet()
+                decisionSnapshots = emptyMap()
                 futureIds to null
             }
 
@@ -1010,6 +1017,7 @@ class AndroidPlaybackController @Inject constructor(
                     seed = seed,
                     researchDecision = researchDecision,
                     explorationTrackIds = explorationTrackIds,
+                    decisionSnapshots = decisionSnapshots,
                 )
             ) {
                 syncProgressiveFutureInPlace(connected)

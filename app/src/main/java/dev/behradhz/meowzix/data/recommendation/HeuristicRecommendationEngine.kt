@@ -16,6 +16,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /** Historical binding retained. All Smart queues and sections share the same local model/ranking. */
 @Singleton
@@ -44,10 +46,14 @@ class HeuristicRecommendationEngine @Inject constructor(
             val items = sectionGenerator.diverseOrder(ranked.pool, seed, ranked.pool.size, ranked.explorationPercent, ranked.artistAlpha)
             remember(items)
             val finalScores = items.associate { it.trackId to it.score.finalScore }
+            val candidatesById = ranked.pool.associateBy { it.candidate.trackId }
+            val decisions = items.mapIndexed { index, item ->
+                item.trackId to ranked.snapshot(candidatesById.getValue(item.trackId), item, index + 1)
+            }.toMap()
             SmartQueue(items.map { it.trackId }, ranked.pool.associate { candidate ->
                 candidate.candidate.trackId to candidate.breakdown.copy(total = finalScores.getValue(candidate.candidate.trackId))
             }, ranked.eligibleTrackIds, explorationTrackIds = items.filter { it.selectedForExploration }
-                .mapTo(hashSetOf()) { it.trackId })
+                .mapTo(hashSetOf()) { it.trackId }, decisionSnapshots = decisions)
         }
 
     /** The Home UI renders only Made for you, so skip all other section construction. */
@@ -82,7 +88,13 @@ class HeuristicRecommendationEngine @Inject constructor(
         ranked.pool.firstOrNull { it.candidate.trackId == trackId }?.item?.score?.reasons.orEmpty()
     }
 
-    private suspend fun rank(allowedTrackIds: List<UUID>?, currentTrackId: UUID?, bucketOverride: TimeBucket?, seed: Long, anchorId: UUID? = null): RankedPool {
+    override suspend fun assessTrack(trackId: UUID): RecommendationDecisionSnapshot? = withContext(Dispatchers.Default) {
+        val ranked = rank(listOf(trackId), null, null, 0L, assessmentOnly = true)
+        val candidate = ranked.pool.firstOrNull { it.candidate.trackId == trackId } ?: return@withContext null
+        ranked.snapshot(candidate, candidate.item, null)
+    }
+
+    private suspend fun rank(allowedTrackIds: List<UUID>?, currentTrackId: UUID?, bucketOverride: TimeBucket?, seed: Long, anchorId: UUID? = null, assessmentOnly: Boolean = false): RankedPool {
         val now = Instant.now()
         val time = ListeningEventSemantics.timeContext(now, ZoneId.systemDefault())
         val preferences = settings.recommendationPreferenceSettings.first()
@@ -186,8 +198,10 @@ class HeuristicRecommendationEngine @Inject constructor(
         }
         val valid = CandidateGenerator.generate(candidates.filter { it.trackId in ids }, currentTrackId, offlineOnly)
         val anchorCandidates = candidates.filter { it.trackId == anchorId || it.trackId in positiveIds.take(2) || it.trackId == currentTrackId }
-        val scoring = (valid + anchorCandidates).distinctBy { it.trackId }
+        val scoring = if (assessmentOnly) valid else (valid + anchorCandidates).distinctBy { it.trackId }
+        currentCoroutineContext().ensureActive()
         val featureVectors = scoring.map { candidate ->
+            currentCoroutineContext().ensureActive()
             val track = trackById.getValue(candidate.trackId.toString())
             TrackFeatures(candidate.trackId, PersonalizationFeatureVectorizer.vectorize(context, TrackPersonalizationFeatures(
                 candidate.trackId, track.normalizedArtist, track.favorite, track.durationMs, audio[track.id],
@@ -199,6 +213,7 @@ class HeuristicRecommendationEngine @Inject constructor(
         }
         val learned = safely { personalizationModel.score(context, featureVectors) }?.associateBy { it.trackId }.orEmpty()
         val ranked = scoring.map { candidate ->
+            currentCoroutineContext().ensureActive()
             val track = trackById.getValue(candidate.trackId.toString())
             val (score, breakdown) = RecommendationRanking.score(
                 candidate,
@@ -211,11 +226,12 @@ class HeuristicRecommendationEngine @Inject constructor(
             RankedRecommendationCandidate(candidate, RecommendationItem(candidate.trackId, score),
                 SimilarityProfile(track.normalizedArtist, track.album, audio[track.id]), track.title,
                 recentEvidence[track.id] ?: RecentPositiveEvidence(),
-                track.normalizedArtist?.let(artistStats::get)?.let { PersonalizationFeatureVectorizer.affinity(it) } ?: 0.0, breakdown)
+                track.normalizedArtist?.let(artistStats::get)?.let { PersonalizationFeatureVectorizer.affinity(it) } ?: 0.0, breakdown,
+                modelScore = learned[candidate.trackId])
         }
         val validSet = valid.mapTo(hashSetOf()) { it.trackId }
         return RankedPool(ranked.filter { it.candidate.trackId in validSet }, ranked.filter { it.candidate in anchorCandidates },
-            context, allowed.toSet(), explorationPercent, artistAlpha)
+            context, allowed.toSet(), explorationPercent, artistAlpha, state.historyFloorVersion)
     }
 
     private fun remember(items: List<RecommendationItem>) = synchronized(explanationCache) {
@@ -226,7 +242,12 @@ class HeuristicRecommendationEngine @Inject constructor(
     private fun String.uuid(): UUID? = try { UUID.fromString(this) } catch (_: IllegalArgumentException) { null }
     private data class RankedPool(val pool: List<RankedRecommendationCandidate>, val anchors: List<RankedRecommendationCandidate>,
         val context: RecommendationContext, val eligibleTrackIds: Set<UUID> = emptySet(),
-        val explorationPercent: Int = 0, val artistAlpha: Double = 0.8)
+        val explorationPercent: Int = 0, val artistAlpha: Double = 0.8, val historyFloorVersion: Long = 0L) {
+        fun snapshot(candidate: RankedRecommendationCandidate, item: RecommendationItem, rank: Int?) =
+            RecommendationDecisionSnapshot(candidate.candidate, item.score, candidate.breakdown,
+                candidate.modelScore, context.timestamp, context.timeBucket, rank, item.selectedForExploration,
+                historyFloorVersion, context.outputClass, context.offlineOnly)
+    }
 }
 
 private fun TrackPreferenceStatsEntity.snapshot() = PreferenceSnapshot(totalStarts, totalCompletions, earlySkips, manualSelections, replays, lateSkips)

@@ -1,6 +1,7 @@
 package dev.behradhz.meowzix.domain.playback
 
 import java.util.UUID
+import dev.behradhz.meowzix.domain.recommendation.RecommendationDecisionSnapshot
 import dev.behradhz.meowzix.domain.recommendation.ResearchDecisionReference
 import dev.behradhz.meowzix.domain.recommendation.ResearchOccurrence
 import javax.inject.Inject
@@ -41,20 +42,38 @@ class ProgressiveQueue @Inject constructor() {
     // Local playback attribution is independent of research enrollment/consent.
     private val explorationOccurrences = mutableSetOf<UUID>()
     private val pendingExplorationTrackIds = mutableSetOf<UUID>()
+    // Only the scored prefix of the active queue is retained. No report strings or model reruns.
+    private val decisionOccurrences = mutableMapOf<UUID, RecommendationDecisionSnapshot>()
+    private val pendingDecisions = mutableMapOf<UUID, RecommendationDecisionSnapshot>()
+
+    @Synchronized
+    fun recommendationDecision(occurrenceId: UUID?, trackId: UUID): RecommendationDecisionSnapshot? {
+        if (occurrenceId == null || playbackMode != PlaybackMode.SMART_SHUFFLE ||
+            occurrenceId in fixedOccurrences || occurrenceId in consumedFixedOccurrences) return null
+        return decisionOccurrences[occurrenceId]?.takeIf { it.trackId == trackId }
+    }
 
     private fun clearExplorationAttribution() {
         explorationOccurrences.clear()
         pendingExplorationTrackIds.clear()
+        decisionOccurrences.clear()
+        pendingDecisions.clear()
     }
 
-    private fun attributeExplorationFuture(trackIds: Set<UUID>) {
+    private fun attributeExplorationFuture(trackIds: Set<UUID>, decisions: Map<UUID, RecommendationDecisionSnapshot>) {
         if (playbackMode != PlaybackMode.SMART_SHUFFLE) return
         for (index in currentIndex + 1 until tracks.size) {
             if (origins[index] == QueueItemOrigin.GENERATED && tracks[index].id in trackIds) {
                 explorationOccurrences += occurrenceIds[index]
             }
+            if (isGeneratedContextEntry(index)) {
+                decisions[tracks[index].id]?.takeIf { it.trackId == tracks[index].id && it.rank != null }
+                    ?.let { decisionOccurrences[occurrenceIds[index]] = it }
+            }
         }
         pendingExplorationTrackIds.addAll(pendingGeneratedIds.filter { it in trackIds })
+        pendingGeneratedIds.forEach { id -> decisions[id]?.takeIf { it.trackId == id && it.rank != null }
+            ?.let { pendingDecisions[id] = it } }
         invalidateSnapshot()
     }
 
@@ -758,6 +777,7 @@ class ProgressiveQueue @Inject constructor() {
         seed: Long? = null,
         researchDecision: ResearchDecisionReference? = null,
         explorationTrackIds: Set<UUID> = emptySet(),
+        decisionSnapshots: Map<UUID, RecommendationDecisionSnapshot> = emptyMap(),
     ): Boolean {
         if (currentIndex != 0 || tracks.firstOrNull()?.id != expectedTrackId ||
             (sourceTrackIds != listOf(expectedTrackId) && sourceTrackIds != sourceIds) ||
@@ -775,7 +795,7 @@ class ProgressiveQueue @Inject constructor() {
             allowSameMode = true,
         )
         attributeFuture(researchDecision.takeIf { mode == PlaybackMode.SMART_SHUFFLE })
-        attributeExplorationFuture(explorationTrackIds)
+        attributeExplorationFuture(explorationTrackIds, decisionSnapshots)
         return true
     }
 
@@ -856,6 +876,7 @@ class ProgressiveQueue @Inject constructor() {
         windowLimit: Int = SMART_RERANK_WINDOW,
         researchDecision: ResearchDecisionReference? = null,
         explorationTrackIds: Set<UUID> = emptySet(),
+        decisionSnapshots: Map<UUID, RecommendationDecisionSnapshot> = emptyMap(),
     ): SmartFutureRevisionResult {
         if (playbackMode != PlaybackMode.SMART_SHUFFLE) return SmartFutureRevisionResult.NOT_SMART
         if (revision != expectedRevision) return SmartFutureRevisionResult.STALE
@@ -889,6 +910,11 @@ class ProgressiveQueue @Inject constructor() {
             researchOccurrences.remove(entry.occurrenceId)
             researchDecision?.occurrence(entry.track.id)?.let { researchOccurrences[entry.occurrenceId] = it }
             explorationOccurrences.remove(entry.occurrenceId)
+            decisionOccurrences.remove(entry.occurrenceId)
+            if (entry.track.id in preference) {
+                decisionSnapshots[entry.track.id]?.takeIf { it.trackId == entry.track.id && it.rank != null }
+                    ?.let { decisionOccurrences[entry.occurrenceId] = it }
+            }
             if (entry.track.id in explorationTrackIds && entry.track.id in preference) {
                 explorationOccurrences += entry.occurrenceId
             }
@@ -912,6 +938,7 @@ class ProgressiveQueue @Inject constructor() {
         seed: Long?,
         researchDecision: ResearchDecisionReference? = null,
         explorationTrackIds: Set<UUID> = emptySet(),
+        decisionSnapshots: Map<UUID, RecommendationDecisionSnapshot> = emptyMap(),
     ): Boolean {
         if (currentIndex !in tracks.indices ||
             occurrenceIds[currentIndex] != expectedCurrentOccurrenceId ||
@@ -935,7 +962,7 @@ class ProgressiveQueue @Inject constructor() {
             allowSameMode = true,
         )
         attributeFuture(researchDecision.takeIf { mode == PlaybackMode.SMART_SHUFFLE })
-        attributeExplorationFuture(explorationTrackIds)
+        attributeExplorationFuture(explorationTrackIds, decisionSnapshots)
         return true
     }
 
@@ -1008,6 +1035,7 @@ class ProgressiveQueue @Inject constructor() {
             occurrenceIds.addAll(accepted.map { track -> UUID.randomUUID().also { id ->
                 pendingResearchDecision?.occurrence(track.id)?.let { researchOccurrences[id] = it }
                 if (track.id in pendingExplorationTrackIds) explorationOccurrences += id
+                pendingDecisions[track.id]?.let { decisionOccurrences[id] = it }
             } })
             groupIds.addAll(List(accepted.size) { null })
             trackIds.addAll(accepted.map { it.id })
@@ -1227,12 +1255,19 @@ class ProgressiveQueue @Inject constructor() {
 
     private fun bumpRevision() {
         // Never retain attribution for a removed or manually promoted occurrence.
-        if (explorationOccurrences.isNotEmpty()) {
-            explorationOccurrences.retainAll(occurrenceIds.indices.asSequence()
-                .filter { origins[it] == QueueItemOrigin.GENERATED }.map { occurrenceIds[it] }.toSet())
+        if (explorationOccurrences.isNotEmpty() || decisionOccurrences.isNotEmpty()) {
+            val marked = explorationOccurrences + decisionOccurrences.keys
+            val generated = occurrenceIds.indices.asSequence()
+                .filter { occurrenceIds[it] in marked && isGeneratedContextEntry(it) }
+                .map { occurrenceIds[it] }.toSet()
+            explorationOccurrences.retainAll(generated)
+            decisionOccurrences.keys.retainAll(generated)
         }
-        if (pendingExplorationTrackIds.isNotEmpty()) {
-            pendingExplorationTrackIds.retainAll(pendingGeneratedIds.toSet())
+        if (pendingExplorationTrackIds.isNotEmpty() || pendingDecisions.isNotEmpty()) {
+            val marked = pendingExplorationTrackIds + pendingDecisions.keys
+            val pending = pendingGeneratedIds.asSequence().filter { it in marked }.toSet()
+            pendingExplorationTrackIds.retainAll(pending)
+            pendingDecisions.keys.retainAll(pending)
         }
         revision = if (revision == Long.MAX_VALUE) 1L else revision + 1L
         invalidateSnapshot()

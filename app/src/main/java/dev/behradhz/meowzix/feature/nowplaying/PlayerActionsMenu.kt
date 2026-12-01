@@ -55,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -152,6 +153,12 @@ internal fun PlayerActionsMenu(
     var removeOffline by remember(trackId) { mutableStateOf(false) }
     var removeLibrary by remember(trackId) { mutableStateOf(false) }
     var pendingDelete by remember(trackId) { mutableStateOf<LyricsVersion?>(null) }
+    DisposableEffect(recommendationActions, trackId) {
+        onDispose {
+            val inline = recommendationActions?.state?.value
+            if (inline?.inlineWhy == true && inline.trackId == trackId) recommendationActions?.dismiss()
+        }
+    }
     LaunchedEffect(expanded) {
         if (!expanded) {
             // An inline explanation must not outlive its originating popup or song.
@@ -201,7 +208,10 @@ internal fun PlayerActionsMenu(
 
     DropdownMenu(
         expanded = expanded,
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (recommendationActions?.state?.value?.inlineWhy == true) recommendationActions.dismiss()
+            onDismiss()
+        },
         modifier = Modifier.width(popupWidth),
         offset = DpOffset(x = (-8).dp, y = 0.dp),
         containerColor = Color.Transparent,
@@ -346,7 +356,7 @@ internal fun PlayerActionsMenu(
                         if (recommendationActions != null && trackId != null) {
                             val whyState by recommendationActions.state.collectAsStateWithLifecycle()
                             PlayerSubpageHeader(
-                                if (whyState.showInsights) "Local insights" else "Why this song?",
+                                if (whyState.showInsights) "Detailed insights" else "Why this song?",
                                 "player-why-back",
                             ) {
                                 if (whyState.showInsights) {

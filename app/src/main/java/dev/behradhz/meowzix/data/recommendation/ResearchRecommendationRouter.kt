@@ -91,6 +91,9 @@ class ResearchRecommendationRouter @Inject constructor(
         return result
     }
 
+    override suspend fun assessTrack(trackId: UUID): RecommendationDecisionSnapshot? =
+        execute { it.assessTrack(trackId) }.second
+
     override suspend fun whyThisSong(trackId: UUID): List<RecommendationReason> =
         execute { it.whyThisSong(trackId) }.second
 }
