@@ -51,6 +51,9 @@ object PlaybackSessionCodec {
         }
         session.sourceMediaIds.forEach { appendLine("s|${encodeText(it)}") }
         session.pendingMediaIds.forEach { appendLine("r|${encodeText(it)}") }
+        // Optional records are ignored by older v5 readers and absent in older sessions.
+        session.explorationOccurrenceIds.sorted().forEach { appendLine("x|${encodeText(it)}") }
+        session.pendingExplorationMediaIds.sorted().forEach { appendLine("e|${encodeText(it)}") }
         session.items.forEach { item ->
             appendLine(
                 listOf(
@@ -96,6 +99,8 @@ object PlaybackSessionCodec {
                 entries.map { it[4].takeUnless { raw -> raw == NULL_VALUE } }
             } else emptyList(),
             logicalGroups = groups.map { PersistedQueueGroup(it[1], it[2], decodeText(it[3])) },
+            explorationOccurrenceIds = body.filter { it.startsWith("x|") }.map { decodeText(it.substring(2)) }.toSet(),
+            pendingExplorationMediaIds = body.filter { it.startsWith("e|") }.map { decodeText(it.substring(2)) }.toSet(),
         )
     }
 

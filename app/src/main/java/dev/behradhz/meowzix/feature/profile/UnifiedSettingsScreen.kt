@@ -200,6 +200,9 @@ fun UnifiedSettingsScreen(
     val telegramConnected = telegramAuth.step is TelegramAuthStep.Ready
 
     LaunchedEffect(selectedCategory, state.appearance.spermerModeEnabled) {
+        if (selectedCategory == SettingsCategory.SPERMER && !state.appearance.spermerModeEnabled) {
+            selectedCategory = null
+        }
         if (selectedCategory == SettingsCategory.DISCOVERY && state.appearance.spermerModeEnabled)
             viewModel.prepareResearchAssignment()
         else if (researchDialog == "send")
@@ -308,7 +311,7 @@ fun UnifiedSettingsScreen(
         ) {
             if (page == null) {
                 item(key = "categories") {
-                    SettingsCategoryIndex(hazeState) { category ->
+                    SettingsCategoryIndex(hazeState, spermerModeEnabled = state.appearance.spermerModeEnabled) { category ->
                         when (category) {
                             SettingsCategory.TELEGRAM -> onOpenTelegram()
                             SettingsCategory.DOWNLOADS -> onOpenDownloads()
@@ -348,6 +351,21 @@ fun UnifiedSettingsScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+            if (page == SettingsCategory.SPERMER && state.appearance.spermerModeEnabled) {
+                item(key = "spermer-options") {
+                    SettingsGlassSection(hazeState, "Spermer Mode", "", Icons.Rounded.BugReport, showHeading = false) {
+                        SettingsToggleRow(
+                            "Highlight exploration in queue",
+                            "Tint Smart Shuffle songs selected through exploration.",
+                            Icons.Rounded.Explore,
+                            state.appearance.highlightExplorationInQueue,
+                            viewModel::setHighlightExplorationInQueue,
+                            showSubtitle = true,
+                            subtitleMaxLines = 2,
+                        )
+                    }
                 }
             }
             if (page == SettingsCategory.APPEARANCE) {

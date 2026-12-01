@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -47,6 +48,7 @@ internal enum class SettingsCategory(val title: String, val icon: ImageVector? =
     DOWNLOADS("Downloads & offline", Icons.Rounded.CloudDownload, "Saved music, network rules and prefetch"),
     DATA("Privacy & data", Icons.Rounded.Shield),
     INFORMATION("About & how it works", Icons.Rounded.Info),
+    SPERMER("Spermer Mode", Icons.Rounded.BugReport, "Developer options"),
 }
 
 internal fun SettingsCategory.isDirectDestination(): Boolean =
@@ -55,11 +57,13 @@ internal fun SettingsCategory.isDirectDestination(): Boolean =
 @Composable
 internal fun SettingsCategoryIndex(
     hazeState: HazeState,
+    spermerModeEnabled: Boolean = false,
     onOpen: (SettingsCategory) -> Unit,
 ) {
     PlaylistGlassPanel(hazeState, modifier = Modifier.fillMaxWidth(), radius = 26.dp) {
         Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
-            SettingsCategory.entries.forEachIndexed { index, category ->
+            val categories = SettingsCategory.entries.filter { it != SettingsCategory.SPERMER || spermerModeEnabled }
+            categories.forEachIndexed { index, category ->
                 Row(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 68.dp)
                         .testTag("settings-category-" + category.name.lowercase())
@@ -103,7 +107,7 @@ internal fun SettingsCategoryIndex(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (index != SettingsCategory.entries.lastIndex) {
+                if (index != categories.lastIndex) {
                     HorizontalDivider(
                         modifier = Modifier.padding(start = 56.dp, end = 18.dp),
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),

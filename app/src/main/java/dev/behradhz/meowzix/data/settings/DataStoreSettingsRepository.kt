@@ -124,6 +124,7 @@ class DataStoreSettingsRepository @Inject constructor(
             playerSeekBarStyle = values[PLAYER_SEEKBAR_STYLE].enumOrDefault(PlayerSeekBarStyle.WAVEFORM),
             launcherIconSource = values[LAUNCHER_ICON_SOURCE].enumOrDefault(LauncherIconColorSource.APP_THEME),
             spermerModeEnabled = values[SPERMER_MODE_ENABLED] ?: false,
+            highlightExplorationInQueue = values[HIGHLIGHT_EXPLORATION_IN_QUEUE] ?: false,
         )
     }
 
@@ -201,6 +202,7 @@ class DataStoreSettingsRepository @Inject constructor(
             }
         }
     }
+    override suspend fun setHighlightExplorationInQueue(enabled: Boolean) = set(HIGHLIGHT_EXPLORATION_IN_QUEUE, enabled)
     override suspend fun setResumeOnLaunch(enabled: Boolean) = set(RESUME_ON_LAUNCH, enabled)
     override suspend fun setResumeAfterExternalAudio(enabled: Boolean) = set(RESUME_AFTER_EXTERNAL_AUDIO, enabled)
     override suspend fun setVolumeButtonTrackNavigationEnabled(enabled: Boolean) =
@@ -333,6 +335,7 @@ class DataStoreSettingsRepository @Inject constructor(
         val PLAYER_SEEKBAR_STYLE = stringPreferencesKey("player_seekbar_style")
         val LAUNCHER_ICON_SOURCE = stringPreferencesKey("launcher_icon_color_source")
         val SPERMER_MODE_ENABLED = booleanPreferencesKey("spermer_mode_enabled")
+        val HIGHLIGHT_EXPLORATION_IN_QUEUE = booleanPreferencesKey("highlight_exploration_in_queue")
         val DEFAULT_PLAYBACK_MODE = stringPreferencesKey("default_playback_mode")
         val ARTIST_BALANCED_SHUFFLE = booleanPreferencesKey("artist_balanced_shuffle")
         val ARTIST_SHUFFLE_ALPHA = floatPreferencesKey("artist_shuffle_alpha")

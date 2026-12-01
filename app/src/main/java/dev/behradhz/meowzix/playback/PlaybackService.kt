@@ -2715,6 +2715,12 @@ class PlaybackService : MediaLibraryService() {
             },
             generatedStartedCount = saved.generatedStarted,
             nextGenerationThreshold = saved.nextGenerationAt,
+            requestedExplorationOccurrences = saved.explorationOccurrenceIds.mapNotNull {
+                runCatching { UUID.fromString(it) }.getOrNull()
+            }.toSet(),
+            requestedPendingExplorationTrackIds = saved.pendingExplorationMediaIds.mapNotNull {
+                runCatching { UUID.fromString(it) }.getOrNull()
+            }.toSet(),
         )
         if (!restored) return
         val snapshot = progressiveQueue.snapshot()
@@ -2804,6 +2810,8 @@ class PlaybackService : MediaLibraryService() {
                 pendingMediaIds = logical?.pendingGeneratedIds?.map(UUID::toString).orEmpty(),
                 generatedStarted = logical?.generatedStarted ?: 0,
                 nextGenerationAt = logical?.nextGenerationAt ?: 90,
+                explorationOccurrenceIds = logical?.explorationOccurrences?.map(UUID::toString)?.toSet().orEmpty(),
+                pendingExplorationMediaIds = logical?.pendingExplorationTrackIds?.map(UUID::toString)?.toSet().orEmpty(),
             ),
         )
     }

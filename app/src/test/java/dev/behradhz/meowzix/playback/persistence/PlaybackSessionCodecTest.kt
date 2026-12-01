@@ -120,6 +120,22 @@ class PlaybackSessionCodecTest {
     }
 
     @Test
+    fun `v5 preserves explicit exploration metadata and reads old sessions without it`() {
+        val occurrence = java.util.UUID.randomUUID().toString()
+        val session = PersistedPlaybackSession.Empty.copy(
+            playbackMode = PlaybackMode.SMART_SHUFFLE,
+            explorationOccurrenceIds = setOf(occurrence),
+            pendingExplorationMediaIds = setOf("pending"),
+        )
+        val restored = requireNotNull(PlaybackSessionCodec.decode(PlaybackSessionCodec.encode(session)))
+        assertEquals(setOf(occurrence), restored.explorationOccurrenceIds)
+        assertEquals(setOf("pending"), restored.pendingExplorationMediaIds)
+        val old = requireNotNull(PlaybackSessionCodec.decode(PlaybackSessionCodec.encode(PersistedPlaybackSession.Empty)))
+        assertEquals(emptySet<String>(), old.explorationOccurrenceIds)
+        assertEquals(emptySet<String>(), old.pendingExplorationMediaIds)
+    }
+
+    @Test
     fun `legacy v1 sessions upgrade to a logical queue`() {
         val legacy = """
             v1|1|250|ORDERED|OFF

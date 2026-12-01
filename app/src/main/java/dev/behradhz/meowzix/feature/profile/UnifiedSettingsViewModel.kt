@@ -269,6 +269,7 @@ class UnifiedSettingsViewModel @Inject constructor(
     fun setPlayerAccentSource(source: PlayerAccentSource) = launch { settings.setPlayerAccentSource(source) }
     fun setPlayerSeekBarStyle(style: PlayerSeekBarStyle) = launch { settings.setPlayerSeekBarStyle(style) }
     fun setSpermerModeEnabled(enabled: Boolean) = launch { settings.setSpermerModeEnabled(enabled) }
+    fun setHighlightExplorationInQueue(enabled: Boolean) = launch { settings.setHighlightExplorationInQueue(enabled) }
     fun setDefaultMode(value: PlaybackMode) = launch { settings.setDefaultPlaybackMode(value) }
     fun setDefaultRepeat(value: RepeatMode) = launch { settings.setDefaultRepeatMode(value) }
     fun setResume(value: Boolean) = launch { settings.setResumeOnLaunch(value) }

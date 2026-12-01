@@ -1064,6 +1064,8 @@ internal fun QueueScreen(
                         }
                         if (!isGroupDragging) SwipeableQueueItem(
                             item = item,
+                            highlightExploration = aux.highlightExploration &&
+                                state.playbackMode == PlaybackMode.SMART_SHUFFLE && item.selectedForExploration,
                             isCurrent = queueIndex == state.currentIndex,
                             isDragging = isDragging,
                             dragOffsetY = 0f,
@@ -1184,7 +1186,9 @@ internal fun QueueScreen(
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f),
+                    color = (if (aux.highlightExploration && state.playbackMode == PlaybackMode.SMART_SHUFFLE &&
+                        draggedTrack?.selectedForExploration == true && !promoteToQueue)
+                        MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.primaryContainer).copy(alpha = 0.95f),
                     shadowElevation = 10.dp,
                     border = BorderStroke(
                         1.dp,
@@ -1546,6 +1550,7 @@ private fun GroupQueueHeader(
 @Composable
 private fun SwipeableQueueItem(
     item: QueueItem,
+    highlightExploration: Boolean = false,
     isCurrent: Boolean,
     isDragging: Boolean,
     dragOffsetY: Float,
@@ -1719,8 +1724,11 @@ private fun SwipeableQueueItem(
                     onLongClick = if (showOverflowActions && !selectionMode) onLongSelect else null,
                 ),
             shape = RoundedCornerShape(18.dp),
-            color = (if (isCurrent) MaterialTheme.colorScheme.primaryContainer
-                     else MaterialTheme.colorScheme.surfaceVariant).copy(alpha = TRACK_CARD_ALPHA),
+            color = (when {
+                highlightExploration -> MaterialTheme.colorScheme.tertiaryContainer
+                isCurrent -> MaterialTheme.colorScheme.primaryContainer
+                else -> MaterialTheme.colorScheme.surfaceVariant
+            }).copy(alpha = TRACK_CARD_ALPHA),
             border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)),
             contentColor = MaterialTheme.colorScheme.onSurface,
             tonalElevation = 0.dp,
@@ -1744,12 +1752,20 @@ private fun SwipeableQueueItem(
                         item.title,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        color = when {
+                            highlightExploration -> MaterialTheme.colorScheme.onTertiaryContainer
+                            isCurrent -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurface
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        if (isCurrent) "Playing now · ${item.artist ?: "Unknown artist"}" else item.artist ?: "Unknown artist",
+                        buildString {
+                            if (isCurrent) append("Playing now · ")
+                            if (highlightExploration) append("Exploration · ")
+                            append(item.artist ?: "Unknown artist")
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.52f),
                         maxLines = 1,

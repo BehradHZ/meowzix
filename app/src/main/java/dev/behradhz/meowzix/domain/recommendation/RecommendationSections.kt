@@ -15,7 +15,12 @@ enum class RecommendationReason {
 }
 data class TrackScore(val trackId: UUID, val predictedReward: Double, val uncertainty: Double,
     val finalScore: Double, val reasons: List<RecommendationReason>)
-data class RecommendationItem(val trackId: UUID, val score: TrackScore)
+data class RecommendationItem(
+    val trackId: UUID,
+    val score: TrackScore,
+    /** True only when the explicit discovery selection path actually chose this item. */
+    val selectedForExploration: Boolean = false,
+)
 enum class RecommendationSectionKind { FOR_YOU_NOW, TIME_MIX, REDISCOVER, HIDDEN_GEMS, BECAUSE_YOU_LISTEN_TO, ON_REPEAT, TRY_AGAIN, CONTINUE_THE_VIBE }
 data class RecommendationSection(
     val kind: RecommendationSectionKind,
@@ -221,7 +226,10 @@ class RecommendationSectionGenerator(private val similarity: TrackSimilarityCalc
             val reasons = ((if (exploring) listOf(RecommendationReason.DISCOVERY_PICK) else emptyList()) +
                 selected.item.score.reasons +
                 (if (variety) listOf(RecommendationReason.AVOIDED_RECENT_REPETITION) else emptyList())).distinct().take(4)
-            output += selected.item.copy(score = selected.item.score.copy(finalScore = scores[index], reasons = reasons))
+            output += selected.item.copy(
+                score = selected.item.score.copy(finalScore = scores[index], reasons = reasons),
+                selectedForExploration = exploring,
+            )
             artists.add(0, selected.profile.artist)
             if (artists.size > 5) artists.removeAt(artists.lastIndex)
             remaining.remove(selected)

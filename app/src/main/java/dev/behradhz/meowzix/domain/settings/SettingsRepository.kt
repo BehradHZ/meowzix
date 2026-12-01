@@ -167,6 +167,7 @@ data class AppearanceSettings(
     val launcherIconSource: LauncherIconColorSource = LauncherIconColorSource.APP_THEME,
     val spermerModeEnabled: Boolean = false,
     val widgetTheme: WidgetThemeMode = WidgetThemeMode.APP,
+    val highlightExplorationInQueue: Boolean = false,
 )
 
 /** Remembers the user's last Sleep Timer mode independently from the running timer. */
@@ -243,6 +244,7 @@ interface SettingsRepository {
     suspend fun setPlayerSeekBarStyle(style: PlayerSeekBarStyle)
     suspend fun setLauncherIconSource(source: LauncherIconColorSource) {}
     suspend fun setSpermerModeEnabled(enabled: Boolean) {}
+    suspend fun setHighlightExplorationInQueue(enabled: Boolean) {}
     suspend fun setArtistBalancedShuffle(enabled: Boolean) {}
     suspend fun setArtistShuffleAlpha(alpha: Float) {}
     suspend fun recordShuffleExposure(trackId: UUID) {}

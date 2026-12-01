@@ -38,6 +38,23 @@ class SettingsGlassComponentsTest {
     @get:Rule val compose = createComposeRule()
 
     @Test
+    fun spermerCategoryIsOnlyVisibleWhenUnlocked() {
+        val unlocked = mutableStateOf(false)
+        compose.setContent {
+            MeowzixTheme {
+                PlaylistGlassBackdrop { haze ->
+                    SettingsCategoryIndex(haze, spermerModeEnabled = unlocked.value) {}
+                }
+            }
+        }
+        compose.onNodeWithTag("settings-category-spermer").assertDoesNotExist()
+        compose.runOnIdle { unlocked.value = true }
+        compose.onNodeWithTag("settings-category-spermer").assertExists()
+        compose.runOnIdle { unlocked.value = false }
+        compose.onNodeWithTag("settings-category-spermer").assertDoesNotExist()
+    }
+
+    @Test
     fun toggleRowChangesValueThroughTheWholeRow() {
         var updated = false
         compose.setContent {

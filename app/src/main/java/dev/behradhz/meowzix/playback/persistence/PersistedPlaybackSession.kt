@@ -34,6 +34,8 @@ data class PersistedPlaybackSession(
     val pendingMediaIds: List<String> = emptyList(),
     val generatedStarted: Int = 0,
     val nextGenerationAt: Int = 90,
+    val explorationOccurrenceIds: Set<String> = emptySet(),
+    val pendingExplorationMediaIds: Set<String> = emptySet(),
 ) {
     companion object {
         val Empty = PersistedPlaybackSession(

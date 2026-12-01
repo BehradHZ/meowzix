@@ -42,6 +42,18 @@ class RecommendationPolicyTest {
         )
     }
 
+    @Test fun explicitExplorationIsDifferentFromAnUnderObservedScore() {
+        val generator = RecommendationSectionGenerator()
+        val unheard = candidate(1)
+        val experienced = candidate(2, PreferenceSnapshot(starts = 20, completions = 18))
+        val explorationSeed = (0L..100L).first { kotlin.random.Random(it).nextInt(100) < 50 }
+        val explored = generator.diverseOrder(listOf(unheard, experienced), explorationSeed, 1, explorationPercent = 50).single()
+        assertEquals(unheard.candidate.trackId, explored.trackId)
+        assertTrue(explored.selectedForExploration)
+        assertFalse(generator.diverseOrder(listOf(unheard), explorationSeed, 1, explorationPercent = 0).single().selectedForExploration)
+        assertFalse(generator.diverseOrder(listOf(experienced), explorationSeed, 1, explorationPercent = 50).single().selectedForExploration)
+    }
+
     @Test fun coldStartAndGradualBlendBoundariesAreExplicit() {
         assertEquals(0.0, RecommendationConfig.learnedWeight(74), 0.0)
         assertEquals(0.05, RecommendationConfig.learnedWeight(75), 1e-12)

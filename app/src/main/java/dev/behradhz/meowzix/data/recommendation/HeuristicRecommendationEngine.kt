@@ -46,7 +46,8 @@ class HeuristicRecommendationEngine @Inject constructor(
             val finalScores = items.associate { it.trackId to it.score.finalScore }
             SmartQueue(items.map { it.trackId }, ranked.pool.associate { candidate ->
                 candidate.candidate.trackId to candidate.breakdown.copy(total = finalScores.getValue(candidate.candidate.trackId))
-            }, ranked.eligibleTrackIds)
+            }, ranked.eligibleTrackIds, explorationTrackIds = items.filter { it.selectedForExploration }
+                .mapTo(hashSetOf()) { it.trackId })
         }
 
     /** The Home UI renders only Made for you, so skip all other section construction. */

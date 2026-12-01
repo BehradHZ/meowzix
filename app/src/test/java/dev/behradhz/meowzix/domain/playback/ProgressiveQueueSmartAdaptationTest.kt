@@ -112,7 +112,7 @@ class ProgressiveQueueSmartAdaptationTest {
         val decision = dev.behradhz.meowzix.domain.recommendation.ResearchDecisionReference(
             UUID.randomUUID(), UUID.randomUUID(), mapOf(items[1].id to 1, items[3].id to 2))
         assertTrue(queue.attachFutureToSingleTrack(items[0].id, listOf(items[1], items[2]),
-            items.map { it.id }, listOf(items[3]), PlaybackMode.SMART_SHUFFLE,
+            items.map { it.id }, listOf(items[3].id), PlaybackMode.SMART_SHUFFLE,
             expectedOccurrenceId = before.occurrenceIds.first(), researchDecision = decision))
         val after = requireNotNull(queue.snapshot())
         assertEquals(decision.decisionId, queue.researchOccurrence(after.occurrenceIds[1], items[1].id)?.decisionId)
@@ -123,6 +123,49 @@ class ProgressiveQueueSmartAdaptationTest {
         assertEquals(null, queue.researchOccurrence(after.occurrenceIds[1], items[1].id))
         queue.clearResearchAttribution()
         assertEquals(null, queue.researchOccurrence(after.occurrenceIds[1], items[1].id))
+    }
+
+    @Test
+    fun `exploration is occurrence based and survives deferred hydration without marking manual items`() {
+        val queue = ProgressiveQueue()
+        val items = tracks(4)
+        queue.start(listOf(items[0]), 0, PlaybackMode.SMART_SHUFFLE, RepeatMode.OFF,
+            sourceIds = items.map { it.id })
+        val before = requireNotNull(queue.snapshot())
+        assertTrue(queue.attachFutureToSingleTrack(items[0].id, listOf(items[1], items[2]),
+            items.map { it.id }, listOf(items[3].id), PlaybackMode.SMART_SHUFFLE,
+            expectedOccurrenceId = before.occurrenceIds.first(), explorationTrackIds = setOf(items[1].id, items[3].id)))
+        val initial = requireNotNull(queue.snapshot())
+        assertEquals(setOf(initial.occurrenceIds[1]), initial.explorationOccurrences)
+        assertEquals(setOf(items[3].id), initial.pendingExplorationTrackIds)
+        assertTrue(queue.move(1, 1, QueueItemOrigin.MANUAL))
+        assertTrue(requireNotNull(queue.snapshot()).explorationOccurrences.isEmpty())
+        val snap = requireNotNull(queue.snapshot())
+        assertTrue(queue.updateCurrent(snap.tracks.last().id.toString()))
+        val batch = requireNotNull(queue.claimGeneratedRefill())
+        assertTrue(queue.appendGeneratedBatch(batch, listOf(items[3])))
+        val appended = requireNotNull(queue.snapshot())
+        assertEquals(setOf(appended.occurrenceIds.last()), appended.explorationOccurrences)
+        assertTrue(appended.pendingExplorationTrackIds.isEmpty())
+        queue.updatePlaybackMode(PlaybackMode.PURE_SHUFFLE)
+        assertTrue(requireNotNull(queue.snapshot()).explorationOccurrences.isEmpty())
+    }
+
+    @Test
+    fun `committed rerank updates only selected exploration occurrences`() {
+        val queue = ProgressiveQueue()
+        val items = tracks(4)
+        queue.start(items, 0, PlaybackMode.SMART_SHUFFLE, RepeatMode.OFF)
+        val before = requireNotNull(queue.snapshot())
+        val ranked = items.drop(1).map { it.id }.reversed()
+        assertEquals(SmartFutureRevisionResult.APPLIED,
+            queue.rerankGeneratedFuture(ranked, before.revision, explorationTrackIds = setOf(items[3].id)))
+        val after = requireNotNull(queue.snapshot())
+        assertEquals(before.occurrenceIds[3], after.occurrenceIds[1])
+        assertEquals(setOf(before.occurrenceIds[3]), after.explorationOccurrences)
+        assertEquals(SmartFutureRevisionResult.STALE,
+            queue.rerankGeneratedFuture(ranked.reversed(), before.revision, explorationTrackIds = setOf(items[1].id)))
+        assertEquals(after.explorationOccurrences, requireNotNull(queue.snapshot()).explorationOccurrences)
     }
 
     private fun tracks(count: Int): List<PlayableTrack> = List(count) { index ->

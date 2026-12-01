@@ -56,7 +56,10 @@ data class ScoreBreakdown(
 data class SmartQueue(val trackIds: List<UUID>, val explanations: Map<UUID, ScoreBreakdown>,
     /** Unscored large-library tail may contain only IDs that passed the engine's hard filters. */
     val eligibleTrackIds: Set<UUID> = trackIds.toSet(),
-    val researchDecision: ResearchDecisionReference? = null)
+    val researchDecision: ResearchDecisionReference? = null,
+    /** Explicit exploration choices in this ranking, not merely tracks with an exploration bonus. */
+    val explorationTrackIds: Set<UUID> = emptySet(),
+)
 
 interface RecommendationEngine {
     suspend fun sections(currentTrackId: UUID? = null, seed: Long = System.nanoTime()): List<RecommendationSection>
