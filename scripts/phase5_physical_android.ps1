@@ -77,6 +77,12 @@ $serial = (Invoke-Checked $adb @('-d','get-serialno')).Trim()
 if (!$serial -or $serial -match '^emulator-|:') { throw 'A single authorized physical phone connected by USB is required.' }
 $qemu = (Invoke-Checked $adb @('-d','shell','getprop','ro.kernel.qemu') | Out-String).Trim()
 if ($qemu -eq '1') { throw 'Virtual devices are excluded.' }
+if ($Stage -eq 'Performance') {
+    $thermal = (Invoke-Checked $adb @('-d','shell','dumpsys','thermalservice') | Out-String)
+    if ($thermal -match '(?m)^\s*Thermal Status:\s*(\d+)\s*$' -and [int]$Matches[1] -ge 2) {
+        throw "Android thermal status $($Matches[1]) defers analysis. Disconnect the phone and retry under ordinary thermal conditions."
+    }
+}
 
 New-Item -ItemType Directory -Force -Path $phaseOutput | Out-Null
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
