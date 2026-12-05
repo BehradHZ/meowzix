@@ -59,8 +59,11 @@ class FullTrackAudioIntegrationTest {
         val db = Room.inMemoryDatabaseBuilder(context, MeowzixDatabase::class.java).build()
         val settings = DataStoreSettingsRepository(context)
         val oldSettings = settings.recommendationPreferenceSettings.first()
+        val defer = AtomicBoolean(true)
+        val admission = AudioAnalysisAdmission { AudioAnalysisDeferral.THERMAL.takeIf { defer.get() } }
+        Log.i(TAG, "Unmodified device admission before scheduler tests: ${AudioAnalysisResourcePolicy(context).blockedBy() ?: "open"}")
         val coordinator = AudioFeatureExtractionCoordinator(db.libraryDao(), db.audioFeatureDao(), decoder,
-            Storage, AudioAnalysisResourcePolicy(context), settings, db, context)
+            Storage, admission, settings, db, context)
         val files = mutableListOf<File>()
         suspend fun seed(added: Long, amplitude: Double): UUID {
             val file = wav(2, amplitude).also { files += it }
@@ -88,6 +91,11 @@ class FullTrackAudioIntegrationTest {
                 FullTrackAcousticSchema.EXTRACTOR, FullTrackAcousticSchema.REVISION, FullTrackAcousticSchema.VERSION,
                 System.currentTimeMillis()).first())
             coordinator.updatePlayback(oldest)
+            coordinator.updatePlayback(current, disrupted = true)
+            delay(1800)
+            assertNull(record(current))
+            assertNull(record(oldest))
+            defer.set(false)
             coordinator.updatePlayback(current, disrupted = true)
             val first = ready(current)
             val second = ready(oldest)
@@ -184,7 +192,7 @@ class FullTrackAudioIntegrationTest {
             }
         }
         val coordinator = AudioFeatureExtractionCoordinator(db.libraryDao(), db.audioFeatureDao(), pausedDecoder,
-            Storage, AudioAnalysisResourcePolicy(context), settings, db, context)
+            Storage, AudioAnalysisAdmission { null }, settings, db, context)
         val input = wav(2, .4)
         val track = UUID.randomUUID()
         try {
@@ -216,11 +224,13 @@ class FullTrackAudioIntegrationTest {
         val active = AtomicBoolean()
         val releasedAt = AtomicLong()
         val workerCpuNanos = AtomicLong()
+        val decodeStarts = AtomicLong()
         val measuredDecoder = object : AudioFeatureExtractor by decoder {
             override suspend fun extractFull(source: AudioFeatureSource, checkpoint: suspend () -> Unit,
                 vectors: Set<AcousticVector>): FullTrackAcoustics? {
                 val cpu = Debug.threadCpuTimeNanos()
                 active.set(true)
+                decodeStarts.incrementAndGet()
                 try { return decoder.extractFull(source, checkpoint, vectors) }
                 finally {
                     workerCpuNanos.addAndGet((Debug.threadCpuTimeNanos() - cpu).coerceAtLeast(0))
@@ -229,8 +239,9 @@ class FullTrackAudioIntegrationTest {
                 }
             }
         }
+        val admission = AudioAnalysisResourcePolicy(context)
         val coordinator = AudioFeatureExtractionCoordinator(db.libraryDao(), db.audioFeatureDao(), measuredDecoder,
-            Storage, AudioAnalysisResourcePolicy(context), settings, db, context)
+            Storage, admission, settings, db, context)
         val inputs = (0 until 6).map { wav(25, .1 + it / 20.0) }
         try {
             settings.setSmartRecommendationsEnabled(true)
@@ -247,6 +258,8 @@ class FullTrackAudioIntegrationTest {
                     val beforeWorkerCpu = workerCpuNanos.get()
                     val beforePss = Debug.getPss()
                     val beforeThermal = thermalStatus()
+                    val beforeDeferral = admission.blockedBy()
+                    val beforeDecodeStarts = decodeStarts.get()
                     val metrics = withContext(Dispatchers.Main) {
                         val player = ExoPlayer.Builder(context).build()
                         var underruns = 0
@@ -320,6 +333,9 @@ class FullTrackAudioIntegrationTest {
                         .put("before_pss_kib", beforePss).put("after_pss_kib", Debug.getPss())
                         .put("before_thermal_status", beforeThermal ?: JSONObject.NULL)
                         .put("after_thermal_status", thermalStatus() ?: JSONObject.NULL)
+                        .put("before_deferral", beforeDeferral?.name ?: JSONObject.NULL)
+                        .put("after_deferral", admission.blockedBy()?.name ?: JSONObject.NULL)
+                        .put("analysis_decode_starts", decodeStarts.get() - beforeDecodeStarts)
                     Log.i(TAG, metrics.toString())
                 }
             }

@@ -2,6 +2,7 @@ package dev.behradhz.meowzix.data.recommendation
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.room.withTransaction
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -34,6 +35,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+private const val ACOUSTIC_LOG_TAG = "MeowzixAcoustics"
+
 internal object AudioFeaturePermission {
     val mu = Mutex()
 }
@@ -45,7 +48,7 @@ class AudioFeatureExtractionCoordinator @Inject constructor(
     private val audioFeatureDao: AudioFeatureDao,
     private val extractor: AudioFeatureExtractor,
     private val managedStorage: ManagedStorageRepository,
-    private val resourcePolicy: AudioAnalysisResourcePolicy,
+    private val resourcePolicy: AudioAnalysisAdmission,
     private val settings: SettingsRepository,
     private val database: MeowzixDatabase,
     @param:ApplicationContext private val context: Context,
@@ -109,9 +112,11 @@ class AudioFeatureExtractionCoordinator @Inject constructor(
 
     private suspend fun analyzeDuringPlayback(request: Opportunity) {
         val current = checkNotNull(request.track).toString()
+        var lastDeferral: AudioAnalysisDeferral? = null
         while (currentCoroutineContext().isActive) {
             try {
                 checkpoint(request)
+                lastDeferral = null
                 processFullTrack(current, request)
                 val now = System.currentTimeMillis()
                 val flow = audioFeatureDao.observePendingAcousticTrack(
@@ -127,12 +132,16 @@ class AudioFeatureExtractionCoordinator @Inject constructor(
                 )
                 if (due == null) flow.first { it != null }
                 else withTimeoutOrNull((due - System.currentTimeMillis()).coerceAtLeast(1)) { flow.first { it != null } }
-            } catch (_: AnalysisPressure) {
+            } catch (pressure: AnalysisPressure) {
+                if (lastDeferral != pressure.blocker) {
+                    Log.i(ACOUSTIC_LOG_TAG, "Deferred: ${pressure.blocker}")
+                    lastDeferral = pressure.blocker
+                }
                 delay(10_000)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                // Unexpected IO / database failures are isolated from the app and back off while playing.
+            } catch (failure: Exception) {
+                Log.w(ACOUSTIC_LOG_TAG, "Queue backed off after ${failure.javaClass.simpleName}")
                 delay(10_000)
             }
         }
@@ -209,8 +218,10 @@ class AudioFeatureExtractionCoordinator @Inject constructor(
             } catch (_: IncompleteAcousticDecode) {
                 attempted = true
                 incomplete = true
-            } catch (_: Exception) {
+                Log.i(ACOUSTIC_LOG_TAG, "Decoder did not establish full-track coverage")
+            } catch (failure: Exception) {
                 attempted = true
+                Log.w(ACOUSTIC_LOG_TAG, "Source skipped after ${failure.javaClass.simpleName}")
             } finally {
                 lease?.close()
             }
@@ -246,9 +257,7 @@ class AudioFeatureExtractionCoordinator @Inject constructor(
     private suspend fun checkpoint(request: Opportunity) {
         currentCoroutineContext().ensureActive()
         if (opportunity.value != request) throw CancellationException("Playback changed")
-        if (!resourcePolicy.mayAnalyze() || android.os.StatFs(context.filesDir.absolutePath).availableBytes < 128L * 1024 * 1024) {
-            throw AnalysisPressure()
-        }
+        resourcePolicy.blockedBy()?.let { throw AnalysisPressure(it) }
     }
 
     private fun eligibleSource(source: TrackSourceEntity) = source.trainingEligible &&
@@ -275,7 +284,7 @@ class AudioFeatureExtractionCoordinator @Inject constructor(
         }
     }
 
-    private class AnalysisPressure : Exception()
+    private class AnalysisPressure(val blocker: AudioAnalysisDeferral) : Exception()
 
 
     suspend fun extractIfNeeded(trackId: UUID) = withContext(Dispatchers.IO) {
@@ -283,11 +292,11 @@ class AudioFeatureExtractionCoordinator @Inject constructor(
         if (!policy.smartRecommendationsEnabled || !policy.audioAnalysisEnabled) return@withContext
         // Analysis is opportunistic. Low disk space must preserve playback/download headroom and
         // recovery is automatic: a later scheduled extraction rechecks current storage state.
-        if (!resourcePolicy.mayAnalyze() || managedStorage.usage().lowSpace) return@withContext
+        if (resourcePolicy.blockedBy() != null || managedStorage.usage().lowSpace) return@withContext
         gate.withLock {
             val current = settings.recommendationPreferenceSettings.first()
             if (!current.smartRecommendationsEnabled || !current.audioAnalysisEnabled) return@withLock
-            if (!resourcePolicy.mayAnalyze() || managedStorage.usage().lowSpace) return@withLock
+            if (resourcePolicy.blockedBy() != null || managedStorage.usage().lowSpace) return@withLock
             val sources = libraryDao.sourcesForTrack(trackId.toString()).filter {
                 it.trainingEligible && it.availability == SourceAvailability.AVAILABLE_LOCAL &&
                     (!it.contentUri.isNullOrBlank() || !it.localPath.isNullOrBlank())
@@ -311,7 +320,7 @@ class AudioFeatureExtractionCoordinator @Inject constructor(
                         source.localPath, source.mimeType, source.fileSizeBytes, hash))
                 } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null } ?: continue
                 if (!AudioFeatureSchema.isCompatible(vector.values)) continue
-                if (!resourcePolicy.mayAnalyze()) return@withLock
+                if (resourcePolicy.blockedBy() != null) return@withLock
                 val afterHash = try { contentHash(source) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
                 if (afterHash != hash) continue
                 if (!analysisAllowed()) return@withLock

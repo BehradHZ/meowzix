@@ -51,6 +51,8 @@ import dev.behradhz.meowzix.data.history.RoomListeningHistoryRepository
 import dev.behradhz.meowzix.data.localmedia.LocalMediaScanner
 import dev.behradhz.meowzix.data.localmedia.MediaStoreScanner
 import dev.behradhz.meowzix.data.recommendation.AndroidPcmAudioFeatureExtractor
+import dev.behradhz.meowzix.data.recommendation.AudioAnalysisAdmission
+import dev.behradhz.meowzix.data.recommendation.AudioAnalysisResourcePolicy
 import dev.behradhz.meowzix.data.recommendation.AudioFeatureExtractionCoordinator
 import dev.behradhz.meowzix.data.recommendation.DataStoreRecommendationFeedbackRepository
 import dev.behradhz.meowzix.data.recommendation.ResearchRecommendationRouter
@@ -106,6 +108,7 @@ abstract class RepositoryModule {
     @Binds @Singleton abstract fun bindDownloadRepository(impl: ResilientDownloadRepository): DownloadRepository
     @Binds @Singleton abstract fun bindSettingsRepository(impl: DataStoreSettingsRepository): SettingsRepository
     @Binds @Singleton abstract fun bindFullTrackAcoustics(impl: AudioFeatureExtractionCoordinator): FullTrackAcousticRepository
+    @Binds abstract fun bindAudioAnalysisAdmission(impl: AudioAnalysisResourcePolicy): AudioAnalysisAdmission
     @Binds @Singleton abstract fun bindPlaylistRepository(impl: RoomPlaylistRepository): PlaylistRepository
     @Binds @Singleton abstract fun bindListeningHistoryRepository(impl: RoomListeningHistoryRepository): ListeningHistoryRepository
     @Binds @Singleton abstract fun bindRecommendationEngine(impl: ResearchRecommendationRouter): RecommendationEngine

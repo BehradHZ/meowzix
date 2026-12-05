@@ -5,10 +5,12 @@ param(
     [string]$Stage,
     [string]$Ffmpeg = 'ffmpeg',
     [string]$Ffprobe = 'ffprobe',
-    [string]$Aapt
+    [string]$Aapt,
+    [switch]$SchedulerOnly
 )
 
 $ErrorActionPreference = 'Stop'
+if ($SchedulerOnly -and $Stage -ne 'Functional') { throw '-SchedulerOnly requires -Stage Functional' }
 Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 $isolated = 'dev.behradhz.meowzix.phase5test'
 $runner = "$isolated.test/androidx.test.runner.AndroidJUnitRunner"
@@ -86,30 +88,37 @@ if ($Stage -eq 'Functional') {
     foreach ($apk in @($appApk, $testApk)) {
         Invoke-Checked $adb @('-d','install','-r','-t',$apk)
     }
-    Invoke-Checked $adb @('-d','shell','run-as',$isolated,'mkdir','-p','files/phase5-corpus')
-    $transfer = [guid]::NewGuid().ToString('N')
-    $files = Get-ChildItem -LiteralPath $fixtureDir -File
-    $expected = @('long-flac.flac','stereo-aac.m4a','stereo-flac.flac','stereo-mp3.mp3')
-    if (Compare-Object @($files.Name | Sort-Object) $expected) { throw 'Use the four prepared synthetic fixtures.' }
-    foreach ($fixture in $files) {
-        $temporary = "/data/local/tmp/meowzix-phase5-$transfer-$($fixture.Name)"
-        Invoke-Checked $adb @('-d','push',$fixture.FullName,$temporary)
-        try {
-            Invoke-Checked $adb @('-d','shell',"run-as $isolated sh -c 'cat > files/phase5-corpus/$($fixture.Name)' < $temporary")
-        } finally {
-            Invoke-Checked $adb @('-d','shell','rm',$temporary)
-        }
-    }
-    $classes = @(
+    $schedulerClasses = @(
         "$testClass#currentThenOldestCacheIsReusedAndPauseCancelsWork"
         "$testClass#changingSmartPermissionDuringDecodeReleasesWorkerWithoutCommit"
-        "$testClass#optionalLocalAuditCorpus"
-        'dev.behradhz.meowzix.data.recommendation.AndroidPcmAudioFeatureExtractorTest'
-        'dev.behradhz.meowzix.data.recommendation.ResearchStudyTest'
-        'dev.behradhz.meowzix.data.recommendation.ResearchDatasetPackageTest'
-        'dev.behradhz.meowzix.data.db.MigrationTest#migrateTwentyThreeToTwentyFourPreservesLegacyAudioAndInitializesRevisionState'
-    ) -join ','
-    $stageArgs = @('-e','phase5Corpus','true')
+    )
+    if ($SchedulerOnly) {
+        $classes = $schedulerClasses -join ','
+        $stageArgs = @()
+    } else {
+        Invoke-Checked $adb @('-d','shell','run-as',$isolated,'mkdir','-p','files/phase5-corpus')
+        $transfer = [guid]::NewGuid().ToString('N')
+        $files = Get-ChildItem -LiteralPath $fixtureDir -File
+        $expected = @('long-flac.flac','stereo-aac.m4a','stereo-flac.flac','stereo-mp3.mp3')
+        if (Compare-Object @($files.Name | Sort-Object) $expected) { throw 'Use the four prepared synthetic fixtures.' }
+        foreach ($fixture in $files) {
+            $temporary = "/data/local/tmp/meowzix-phase5-$transfer-$($fixture.Name)"
+            Invoke-Checked $adb @('-d','push',$fixture.FullName,$temporary)
+            try {
+                Invoke-Checked $adb @('-d','shell',"run-as $isolated sh -c 'cat > files/phase5-corpus/$($fixture.Name)' < $temporary")
+            } finally {
+                Invoke-Checked $adb @('-d','shell','rm',$temporary)
+            }
+        }
+        $classes = ($schedulerClasses + @(
+            "$testClass#optionalLocalAuditCorpus"
+            'dev.behradhz.meowzix.data.recommendation.AndroidPcmAudioFeatureExtractorTest'
+            'dev.behradhz.meowzix.data.recommendation.ResearchStudyTest'
+            'dev.behradhz.meowzix.data.recommendation.ResearchDatasetPackageTest'
+            'dev.behradhz.meowzix.data.db.MigrationTest#migrateTwentyThreeToTwentyFourPreservesLegacyAudioAndInitializesRevisionState'
+        )) -join ','
+        $stageArgs = @('-e','phase5Corpus','true')
+    }
 } else {
     $classes = "$testClass#wavProducesFullCoverageAndReportsVectorCostsSeparately,$testClass#optionalPlaybackComparison"
     $stageArgs = @('-e','phase5Playback','true')
@@ -119,8 +128,8 @@ try {
     $instrumentArgs = @('-d','shell','am','instrument','-w','-e','class',$classes) + $stageArgs + @($runner)
     $transcript = Invoke-Checked $adb $instrumentArgs | Tee-Object -FilePath $instrumentation
     $transcript
-    if (!($transcript -match '^OK \([0-9]+ tests?\)$')) { throw "Instrumentation failed. See $instrumentation" }
+    if (!($transcript -match '^OK \([1-9][0-9]* tests?\)$')) { throw "Instrumentation failed. See $instrumentation" }
 } finally {
     # Restrict collection to this suite's diagnostic tag.
-    & $adb -d logcat -d -T $deviceTime -s 'MeowzixPhase5:I' '*:S' | Set-Content -LiteralPath $log -Encoding utf8
+    & $adb -d logcat -d -T $deviceTime -s 'MeowzixPhase5:I' 'MeowzixAcoustics:I' '*:S' | Set-Content -LiteralPath $log -Encoding utf8
 }

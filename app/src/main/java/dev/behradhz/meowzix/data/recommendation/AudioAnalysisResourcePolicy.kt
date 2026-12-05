@@ -4,36 +4,43 @@ import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
+import android.os.StatFs
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * Conservative gate for optional acoustic analysis, not a global CPU/RAM quota.
- * Processing also has single-flight serialization, bounded PCM buffers and a decode deadline.
- * When conditions are unfavorable we skip; a later playback can schedule another attempt.
- */
+enum class AudioAnalysisDeferral { BATTERY_SAVER, THERMAL, LOW_MEMORY, LOW_STORAGE }
+
+fun interface AudioAnalysisAdmission {
+    fun blockedBy(): AudioAnalysisDeferral?
+}
+
+/** Conservative gate for optional acoustic analysis while playback is stable. */
 @Singleton
 class AudioAnalysisResourcePolicy @Inject constructor(
     @param:ApplicationContext private val context: Context,
-) {
-    fun mayAnalyze(): Boolean {
+) : AudioAnalysisAdmission {
+    override fun blockedBy(): AudioAnalysisDeferral? {
         val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        if (power?.isPowerSaveMode == true) return false
+        if (power?.isPowerSaveMode == true) return AudioAnalysisDeferral.BATTERY_SAVER
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
             power != null && power.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE
-        ) return false
+        ) return AudioAnalysisDeferral.THERMAL
 
         val memoryManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         if (memoryManager != null) {
             val memory = ActivityManager.MemoryInfo()
             memoryManager.getMemoryInfo(memory)
-            if (memory.lowMemory || memory.availMem < MIN_AVAILABLE_MEMORY_BYTES) return false
+            if (memory.lowMemory || memory.availMem < MIN_AVAILABLE_MEMORY_BYTES) return AudioAnalysisDeferral.LOW_MEMORY
         }
-        return true
+        if (StatFs(context.filesDir.absolutePath).availableBytes < MIN_FREE_STORAGE_BYTES) {
+            return AudioAnalysisDeferral.LOW_STORAGE
+        }
+        return null
     }
 
     companion object {
         const val MIN_AVAILABLE_MEMORY_BYTES = 128L * 1024L * 1024L
+        private const val MIN_FREE_STORAGE_BYTES = 128L * 1024L * 1024L
     }
 }
