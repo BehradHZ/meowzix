@@ -125,6 +125,8 @@ import dev.behradhz.meowzix.domain.settings.LibrarySelectionAction
 import dev.behradhz.meowzix.domain.telegram.TelegramAuthStep
 import dev.behradhz.meowzix.domain.telegram.AnnouncementKind
 import dev.behradhz.meowzix.playback.VolumeButtonAccessibilityService
+import dev.behradhz.meowzix.playback.VolumeButtonCalibration
+import dev.behradhz.meowzix.playback.VolumeButtonCalibrationState
 import dev.behradhz.meowzix.ui.components.SleepTimerMenuContent
 import dev.behradhz.meowzix.ui.components.sleepTimerStatusLabel
 import dev.behradhz.meowzix.navigation.dockAwareBottomPadding
@@ -159,6 +161,8 @@ fun UnifiedSettingsScreen(
         mutableStateOf(VolumeButtonAccessibilityService.hasAccess(context))
     }
     var showVolumeButtonAccessDialog by rememberSaveable { mutableStateOf(false) }
+    var showVolumeCalibrationDialog by remember { mutableStateOf(false) }
+    val volumeCalibrationState by VolumeButtonCalibration.state.collectAsStateWithLifecycle()
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         volumeButtonAccess = VolumeButtonAccessibilityService.hasAccess(context)
     }
@@ -466,18 +470,20 @@ fun UnifiedSettingsScreen(
                             showSubtitle = true,
                         )
                         SettingsRowDivider()
-                        SettingsToggleRow(
-                            "Hold volume buttons to skip tracks",
-                            "Works during Meowzix playback. Lock screen support varies by device.",
-                            Icons.AutoMirrored.Rounded.VolumeUp,
-                            state.playback.volumeButtonTrackNavigationEnabled && volumeButtonAccess,
-                            onChecked = { wanted ->
+                        SettingsVolumeButtonShortcuts(
+                            enabled = state.playback.volumeButtonTrackNavigationEnabled && volumeButtonAccess,
+                            mode = state.playback.volumeButtonShortcutMode,
+                            windowMs = state.playback.volumeButtonDoubleTapWindowMs,
+                            onEnabledChange = { wanted ->
                                 volumeButtonAccess = VolumeButtonAccessibilityService.hasAccess(context)
                                 if (wanted && !volumeButtonAccess) showVolumeButtonAccessDialog = true
                                 else viewModel.setVolumeButtonTrackNavigationEnabled(wanted)
                             },
-                            showSubtitle = true,
-                            subtitleMaxLines = 3,
+                            onModeChange = viewModel::setVolumeButtonShortcutMode,
+                            onCalibrate = {
+                                VolumeButtonCalibration.begin()
+                                showVolumeCalibrationDialog = true
+                            },
                         )
                         SettingsRowDivider()
                         SettingsToggleRow(
@@ -880,6 +886,25 @@ fun UnifiedSettingsScreen(
             },
         )
         }
+    }
+
+    if (showVolumeCalibrationDialog) {
+        androidx.compose.runtime.DisposableEffect(Unit) {
+            onDispose { VolumeButtonCalibration.cancel() }
+        }
+        VolumeButtonCalibrationDialog(
+            state = volumeCalibrationState,
+            onRetry = VolumeButtonCalibration::begin,
+            onDismiss = {
+                VolumeButtonCalibration.cancel()
+                showVolumeCalibrationDialog = false
+            },
+            onSave = { windowMs ->
+                viewModel.setVolumeButtonDoubleTapWindowMs(windowMs)
+                VolumeButtonCalibration.cancel()
+                showVolumeCalibrationDialog = false
+            },
+        )
     }
 
     if (showVolumeButtonAccessDialog) {
