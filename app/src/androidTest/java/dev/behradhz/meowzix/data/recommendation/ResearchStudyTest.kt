@@ -93,9 +93,32 @@ class ResearchStudyTest {
             smart.value = smart.value.copy(smartRecommendationsEnabled = false)
             study.recordExposure(reference, occurrence, smartPlayback)
             study.recordDecision(enrolled, selection, "ranker-test", "smart_queue", listOf(track), 1)
+            val audioId = UUID.randomUUID().toString()
+            val hash = "private-local-content-hash"
+            db.libraryDao().upsertSource(TrackSourceEntity(audioId, track.toString(),
+                dev.behradhz.meowzix.core.model.TrackSourceType.LOCAL_MEDIASTORE,
+                dev.behradhz.meowzix.core.model.SourceAvailability.AVAILABLE_LOCAL,
+                null, "/private/path/recording.wav", "audio/wav", 100, hash, true, 1, 1))
+            val pcm = FullTrackPcm()
+            repeat(2205) { pcm.accept(0.0) }
+            val schema = FullTrackAcousticSchema
+            val acoustic = AudioFeatureVectorEntity(UUID.randomUUID().toString(), track.toString(), audioId,
+                schema.EXTRACTOR, schema.REVISION, schema.VERSION, schema.FORMAT,
+                FullTrackAcousticRecord.encode(pcm.finish(100, null, null)), enrolled.consentedAtMs - 1, hash, "private-file-stat", 1)
+            db.audioFeatureDao().put(acoustic)
+            assertEquals(0, JSONObject(study.exportJson().toString(Charsets.UTF_8)).getJSONArray("acoustic_features").length())
+            db.audioFeatureDao().put(acoustic.copy(generatedAtEpochMs = enrolled.consentedAtMs + 500))
             val exported = study.exportJson().toString(Charsets.UTF_8)
             val json = JSONObject(exported)
             assertEquals(6, json.getJSONArray("events").length())
+            val snapshot = json.getJSONArray("acoustic_features").getJSONObject(0)
+            assertEquals(json.getJSONArray("catalog").getJSONObject(0).getString("track"), snapshot.getString("track"))
+            assertTrue(json.getBoolean("acoustics_are_export_time_snapshots"))
+            assertEquals(500L, snapshot.getLong("extracted_elapsed_ms"))
+            assertTrue(snapshot.getJSONObject("global").isNull("integrated_lufs"))
+            for (privateValue in listOf(audioId, hash, "private-file-stat", "/private/path")) {
+                assertFalse(exported.contains(privateValue))
+            }
             assertEquals(2, json.getJSONArray("rewards").length())
             assertEquals(1, json.getJSONArray("exposures").length())
             val exposure = json.getJSONArray("exposures").getJSONObject(0)

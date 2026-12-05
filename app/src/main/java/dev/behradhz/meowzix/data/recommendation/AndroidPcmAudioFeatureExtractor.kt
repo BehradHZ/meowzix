@@ -7,6 +7,8 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.behradhz.meowzix.domain.recommendation.AcousticVector
+import dev.behradhz.meowzix.domain.recommendation.FullTrackAcoustics
 import dev.behradhz.meowzix.domain.recommendation.AudioFeatureExtractor
 import dev.behradhz.meowzix.domain.recommendation.AudioFeatureSchema
 import dev.behradhz.meowzix.domain.recommendation.AudioFeatureSource
@@ -107,7 +109,29 @@ class AndroidPcmAudioFeatureExtractor @Inject constructor(
         }
     }
 
+    override suspend fun extractFull(
+        source: AudioFeatureSource,
+        checkpoint: suspend () -> Unit,
+        vectors: Set<AcousticVector>,
+    ): FullTrackAcoustics? {
+        val probe = probe(source) ?: return null
+        val pcm = FullPcmConsumer(probe.sampleRate, probe.channelCount, checkpoint, vectors)
+        if (!readPcm(source, probe, 0, pcm)) throw IncompleteAcousticDecode()
+        val result = pcm.finish() ?: return null
+        // End-of-stream alone can also mean truncation. Encoded duration is an advisory lower bound.
+        if (probe.durationUs > 0 && result.durationMs * 1000 < probe.durationUs - maxOf(500_000, probe.durationUs / 100)) {
+            throw IncompleteAcousticDecode()
+        }
+        return result
+    }
+
     private suspend fun decodeSegment(source: AudioFeatureSource, probe: AudioProbe, startUs: Long): DoubleArray? {
+        val pcm = PcmAccumulator(probe.sampleRate, probe.channelCount, SEGMENT_SECONDS)
+        readPcm(source, probe, startUs, pcm)
+        return pcm.vector()
+    }
+
+    private suspend fun readPcm(source: AudioFeatureSource, probe: AudioProbe, startUs: Long, accumulator: PcmConsumer): Boolean {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         return try {
@@ -117,12 +141,6 @@ class AndroidPcmAudioFeatureExtractor @Inject constructor(
                 extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
             }
             val format = extractor.getTrackFormat(probe.trackIndex)
-            val accumulator = PcmAccumulator(
-                sampleRate = format.intOrNull(MediaFormat.KEY_SAMPLE_RATE) ?: probe.sampleRate,
-                channelCount = format.intOrNull(MediaFormat.KEY_CHANNEL_COUNT) ?: probe.channelCount,
-                analysisSeconds = SEGMENT_SECONDS,
-            )
-
             if (probe.mime == "audio/raw") {
                 accumulator.updateFormat(format)
                 val pcm = ByteBuffer.allocate(BUFFER_BYTES)
@@ -136,8 +154,10 @@ class AndroidPcmAudioFeatureExtractor @Inject constructor(
                     accumulator.accept(pcm, info)
                     if (!extractor.advance()) break
                 }
+                return !accumulator.full
             } else {
                 decoder = MediaCodec.createDecoderByType(probe.mime)
+                format.setInteger(MediaFormat.KEY_PRIORITY, 1)
                 decoder.configure(format, null, null, 0)
                 decoder.start()
                 val info = MediaCodec.BufferInfo()
@@ -185,17 +205,22 @@ class AndroidPcmAudioFeatureExtractor @Inject constructor(
                         MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
                         else -> if (outputIndex >= 0) {
                             val output = decoder.getOutputBuffer(outputIndex)
-                            if (output != null && info.size > 0) accumulator.accept(output, info)
-                            outputDone = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                            decoder.releaseOutputBuffer(outputIndex, false)
+                            try {
+                                if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                                    accumulator.accept(checkNotNull(output), info)
+                                }
+                                outputDone = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                            } finally {
+                                decoder.releaseOutputBuffer(outputIndex, false)
+                            }
                             if (++decodedBuffers % 8 == 0) yield()
                             progressed = true
                         }
                     }
                     timeoutStreak = if (progressed) 0 else timeoutStreak + 1
                 }
+                return outputDone
             }
-            accumulator.vector()
         } finally {
             decoder?.let { codec ->
                 runCatching { codec.stop() }
@@ -290,7 +315,7 @@ class AndroidPcmAudioFeatureExtractor @Inject constructor(
         sampleRate: Int,
         channelCount: Int,
         private val analysisSeconds: Long,
-    ) {
+    ) : PcmConsumer {
         private var sampleRate = sampleRate.coerceAtLeast(1)
         private var channelCount = channelCount.coerceAtLeast(1)
         private var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
@@ -302,9 +327,9 @@ class AndroidPcmAudioFeatureExtractor @Inject constructor(
         private var channelSum = 0.0
         private var channelsRead = 0
         val sampleCount: Long get() = analysis.sampleCount
-        val full: Boolean get() = decodedFrames >= sampleRate.toLong() * analysisSeconds
+        override val full: Boolean get() = decodedFrames >= sampleRate.toLong() * analysisSeconds
 
-        fun updateFormat(format: MediaFormat) {
+        override fun updateFormat(format: MediaFormat) {
             val newSampleRate = format.intOrNull(MediaFormat.KEY_SAMPLE_RATE)?.coerceAtLeast(1) ?: sampleRate
             channelCount = format.intOrNull(MediaFormat.KEY_CHANNEL_COUNT)?.coerceAtLeast(1) ?: channelCount
             pcmEncoding = format.intOrNull(MediaFormat.KEY_PCM_ENCODING) ?: AudioFormat.ENCODING_PCM_16BIT
@@ -318,7 +343,7 @@ class AndroidPcmAudioFeatureExtractor @Inject constructor(
             }
         }
 
-        fun accept(buffer: ByteBuffer, info: MediaCodec.BufferInfo) {
+        override suspend fun accept(buffer: ByteBuffer, info: MediaCodec.BufferInfo) {
             val data = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
             data.position(info.offset)
             data.limit(info.offset + info.size)
@@ -369,6 +394,8 @@ class AndroidPcmAudioFeatureExtractor @Inject constructor(
         const val MAX_TIMEOUT_STREAK = 50
     }
 }
+
+internal class IncompleteAcousticDecode : java.io.IOException("Decoder did not establish full-track coverage")
 
 private fun MediaFormat.intOrNull(key: String): Int? =
     if (containsKey(key)) runCatching { getInteger(key) }.getOrNull() else null

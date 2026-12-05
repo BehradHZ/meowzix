@@ -442,6 +442,26 @@ class MigrationTest {
         database.close()
     }
 
+    @Test
+    fun migrateTwentyThreeToTwentyFourPreservesLegacyAudioAndInitializesRevisionState() {
+        val name = "migration-test-acoustic-v24"
+        helper.createDatabase(name, 23).use { db ->
+            db.execSQL("INSERT INTO tracks(id,title,normalizedTitle,durationMs,favorite,hidden,createdAtEpochMs,updatedAtEpochMs) " +
+                "VALUES ('track','Track','track',10000,0,0,1,1)")
+            db.execSQL("INSERT INTO audio_feature_vectors(id,trackId,sourceIdUsed,extractorName,extractorVersion," +
+                "schemaVersion,vectorFormat,vectorBlob,generatedAtEpochMs) " +
+                "VALUES ('legacy','track','source','android-pcm-summary','old',5,'FLOAT64_LE',X'0000000000000000',2)")
+        }
+        helper.runMigrationsAndValidate(name, 24, true, MIGRATION_23_24).use { db ->
+            db.query("SELECT schemaVersion, length(vectorBlob), sourceRevision, retryAtEpochMs FROM audio_feature_vectors").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(5, it.getInt(0))
+                assertEquals(8, it.getInt(1))
+                assertTrue(it.isNull(2) && it.isNull(3))
+            }
+        }
+    }
+
     private companion object {
         const val TEST_DATABASE_1_2 = "migration-test-1-2"
         const val TEST_DATABASE_2_3 = "migration-test-2-3"

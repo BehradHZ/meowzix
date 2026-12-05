@@ -1,7 +1,6 @@
 package dev.behradhz.meowzix.data.recommendation
 
 import android.content.Context
-import android.os.BatteryManager
 import androidx.work.*
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
@@ -11,12 +10,9 @@ import dagger.hilt.components.SingletonComponent
 import dev.behradhz.meowzix.domain.recommendation.TrainingScheduler
 import dev.behradhz.meowzix.domain.settings.SettingsRepository
 import kotlinx.coroutines.flow.first
-import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 
 @Singleton
 class RecommendationWorkScheduler @Inject constructor(
@@ -31,43 +27,6 @@ class RecommendationWorkScheduler @Inject constructor(
         WorkManager.getInstance(context).enqueueUniqueWork("personalization-training", ExistingWorkPolicy.APPEND_OR_REPLACE, request)
     }
 
-    /**
-     * Only one listening-window request exists at a time. A track change cancels obsolete
-     * prefetch without accumulating hundreds of stale jobs or competing with audio playback.
-     * WorkManager runs it opportunistically and the coordinator serializes the actual decoding.
-     */
-    fun schedulePlaybackWindow(trackIds: List<UUID>) {
-        // On battery, analyze only the actual song. Speculative work for the next
-        // two tracks runs only while charging, reducing competition with other apps.
-        val battery = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
-        val maximum = if (battery?.isCharging == true) 3 else 1
-        val ids = trackIds.distinct().take(maximum)
-        if (ids.isEmpty()) return
-        val constraints = Constraints.Builder()
-            .setRequiresBatteryNotLow(true)
-            .setRequiresStorageNotLow(true)
-            .build()
-        val request = OneTimeWorkRequestBuilder<AudioFeatureExtractionWorker>()
-            .setInputData(workDataOf("tracks" to ids.map(UUID::toString).toTypedArray()))
-            .setConstraints(constraints)
-            .addTag("audio-features-on-play")
-            .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(
-            "audio-features-playback-window", ExistingWorkPolicy.REPLACE, request,
-        )
-    }
-
-    fun scheduleAudio(trackIds: Collection<UUID>, bulk: Boolean = false) {
-        trackIds.distinct().chunked(100).forEach { ids ->
-            val constraints = Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
-            if (bulk) constraints.setRequiresCharging(true).setRequiresDeviceIdle(true)
-            val request = OneTimeWorkRequestBuilder<AudioFeatureExtractionWorker>()
-                .setInputData(workDataOf("tracks" to ids.map(UUID::toString).toTypedArray()))
-                .setConstraints(constraints.build()).addTag("audio-features").build()
-            WorkManager.getInstance(context).enqueueUniqueWork(
-                "audio-features-${ids.map(UUID::toString).sorted().joinToString().hashCode()}", ExistingWorkPolicy.KEEP, request)
-        }
-    }
 }
 
 class PersonalizationTrainingWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -82,26 +41,14 @@ class PersonalizationTrainingWorker(context: Context, params: WorkerParameters) 
     }
 }
 
+// WorkManager may restore a pre-v24 request. Retire it without decoding background audio.
 class AudioFeatureExtractionWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-    override suspend fun doWork(): Result = try {
-        val services = EntryPointAccessors.fromApplication(applicationContext, RecommendationWorkerEntryPoint::class.java)
-        val policy = services.settings().recommendationPreferenceSettings.first()
-        if (!policy.smartRecommendationsEnabled || !policy.audioAnalysisEnabled) return Result.success()
-        val coordinator = services.audioCoordinator()
-        for (id in inputData.getStringArray("tracks").orEmpty()) {
-            currentCoroutineContext().ensureActive()
-            coordinator.extractIfNeeded(UUID.fromString(id))
-        }
-        Result.success()
-    } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) {
-        if (runAttemptCount < 2) Result.retry() else Result.failure()
-    }
+    override suspend fun doWork(): Result = Result.success()
 }
 
 @EntryPoint
 @InstallIn(SingletonComponent::class)
 interface RecommendationWorkerEntryPoint {
     fun trainer(): PersonalizationTrainer
-    fun audioCoordinator(): AudioFeatureExtractionCoordinator
     fun settings(): SettingsRepository
 }

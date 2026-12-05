@@ -31,10 +31,10 @@ class AudioFeatureCacheTest {
             db.libraryDao(),
             db.audioFeatureDao(),
             extractor,
-            RecommendationWorkScheduler(context),
             TestManagedStorageRepository,
             AudioAnalysisResourcePolicy(context),
             dev.behradhz.meowzix.data.settings.DataStoreSettingsRepository(context),
+            db,
             context,
         )
     }

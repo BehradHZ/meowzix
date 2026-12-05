@@ -18,6 +18,7 @@ import androidx.room.PrimaryKey
     indices = [
         Index("trackId"),
         Index("sourceIdUsed"),
+        Index(value = ["sourceContentHash", "extractorName", "extractorVersion", "schemaVersion"]),
         Index(
             value = ["trackId", "extractorName", "extractorVersion", "schemaVersion"],
             unique = true,
@@ -35,4 +36,7 @@ data class AudioFeatureVectorEntity(
     val vectorBlob: ByteArray,
     val generatedAtEpochMs: Long,
     val sourceContentHash: String?,
+    val sourceRevision: String? = null,
+    val sourceVerifiedAtEpochMs: Long? = null,
+    val retryAtEpochMs: Long? = null,
 )

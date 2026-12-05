@@ -1,5 +1,8 @@
 package dev.behradhz.meowzix.data.settings
 
+import dev.behradhz.meowzix.data.recommendation.AudioFeaturePermission
+import kotlinx.coroutines.sync.withLock
+
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.floatPreferencesKey
@@ -230,15 +233,18 @@ class DataStoreSettingsRepository @Inject constructor(
             if (mode == SleepTimerPresetMode.DURATION) it[SLEEP_TIMER_LAST_MINUTES] = minutes.coerceIn(5, 180)
         }
     }
-    override suspend fun setSmartRecommendationsEnabled(enabled: Boolean) {
+    override suspend fun setSmartRecommendationsEnabled(enabled: Boolean): Unit = AudioFeaturePermission.mu.withLock {
         context.settingsDataStore.edit { values ->
             values[SMART_RECOMMENDATIONS] = enabled
             if (!enabled && values[DEFAULT_PLAYBACK_MODE] == PlaybackMode.SMART_SHUFFLE.name) {
                 values[DEFAULT_PLAYBACK_MODE] = PlaybackMode.ORDERED.name
             }
         }
+        Unit
     }
-    override suspend fun setAudioAnalysisEnabled(enabled: Boolean) = set(AUDIO_ANALYSIS, enabled)
+    override suspend fun setAudioAnalysisEnabled(enabled: Boolean) = AudioFeaturePermission.mu.withLock {
+        set(AUDIO_ANALYSIS, enabled)
+    }
     override suspend fun setDiagnosticsVisible(enabled: Boolean) = set(DIAGNOSTICS_VISIBLE, enabled)
 
     override suspend fun setTemporaryCacheBudgetBytes(bytes: Long) {

@@ -56,7 +56,6 @@ import dev.behradhz.meowzix.data.recommendation.AudioFeatureExtractionCoordinato
 import dev.behradhz.meowzix.data.repository.LibraryQueryRepository
 import dev.behradhz.meowzix.domain.library.MusicLibraryRepository
 import dev.behradhz.meowzix.domain.playback.AudioVisualizerRepository
-import dev.behradhz.meowzix.domain.recommendation.PlaybackAudioAnalysisPlan
 import dev.behradhz.meowzix.domain.settings.LiveSongCardStyle
 import dev.behradhz.meowzix.domain.settings.LiveSongSideAction
 import dev.behradhz.meowzix.domain.playback.CrossfadePolicy
@@ -125,7 +124,7 @@ class PlaybackService : MediaLibraryService() {
     @Inject lateinit var playlistRepository: dev.behradhz.meowzix.domain.library.PlaylistRepository
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var lastAudioAnalysisTrackId: UUID? = null
+    private var acousticResolutionCount = 0
     private val liveSongTransitionRetry = LiveSongTransitionRetry(
         scope = serviceScope,
         retryDelayMs = LIVE_SONG_TRANSITION_RETRY_MS,
@@ -669,6 +668,7 @@ class PlaybackService : MediaLibraryService() {
             newPosition: Player.PositionInfo,
             reason: Int,
         ) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) updateAcousticOpportunity(player, disrupted = true)
             if (reason == Player.DISCONTINUITY_REASON_SEEK && activeCrossfade != null) {
                 cancelCrossfade("active player seek")
             }
@@ -709,35 +709,12 @@ class PlaybackService : MediaLibraryService() {
             } else if (events.contains(Player.EVENT_TIMELINE_CHANGED)) {
                 expandProgressiveWindow()
             }
-            if (player.isPlaying && events.containsAny(
+            if (events.containsAny(
                     Player.EVENT_MEDIA_ITEM_TRANSITION,
                     Player.EVENT_PLAYBACK_STATE_CHANGED,
                     Player.EVENT_IS_PLAYING_CHANGED,
                 )
-            ) {
-                val playingId = player.currentMediaItem?.mediaId
-                    ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
-                if (playingId != null && playingId != lastAudioAnalysisTrackId) {
-                    lastAudioAnalysisTrackId = playingId
-                    val logical = progressiveQueue.snapshot()
-                    val upcoming = if (logical != null) {
-                        logical.tracks.asSequence().drop(logical.currentIndex + 1).map { it.id }.take(8).toList()
-                    } else {
-                        ((player.currentMediaItemIndex + 1) until player.mediaItemCount)
-                            .asSequence().mapNotNull { index ->
-                                runCatching { UUID.fromString(player.getMediaItemAt(index).mediaId) }.getOrNull()
-                            }.take(8).toList()
-                    }
-                    val analysisIds = PlaybackAudioAnalysisPlan.select(playingId, upcoming.asSequence())
-                    serviceScope.launch {
-                        if (settingsRepository.recommendationPreferenceSettings.first().let { it.smartRecommendationsEnabled && it.audioAnalysisEnabled } &&
-                            player.currentMediaItem?.mediaId == playingId.toString()
-                        ) {
-                            audioFeatureCoordinator.schedulePlaybackWindow(analysisIds)
-                        }
-                    }
-                }
-            }
+            ) updateAcousticOpportunity(player, disrupted = events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION))
             // Once a manually queued occurrence actually starts playing, it is
             // consumed from the fixed Queue. Keep its occurrence in the session
             // history, but never resurrect it when another playlist starts.
@@ -1111,9 +1088,17 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    private fun updateAcousticOpportunity(target: Player, disrupted: Boolean = false) {
+        val track = if (acousticResolutionCount == 0 && target.isPlaying && target.playbackState == Player.STATE_READY) {
+            target.currentMediaItem?.mediaId?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+        } else null
+        audioFeatureCoordinator.updatePlayback(track, disrupted)
+    }
+
     override fun onGetSession(controllerInfo: ControllerInfo): MediaLibrarySession = mediaSession
 
     override fun onDestroy() {
+        audioFeatureCoordinator.updatePlayback(null)
         unregisterReceiver(lockScreenWakeReceiver)
         PlaybackServiceBridge.unregister(this)
         liveSongTransitionRetry.cancel()
@@ -1429,6 +1414,8 @@ class PlaybackService : MediaLibraryService() {
         if (mediaItems.all { it.localConfiguration != null }) {
             return Futures.immediateFuture(mediaItems)
         }
+        acousticResolutionCount++
+        updateAcousticOpportunity(player)
         val future = SettableFuture.create<List<MediaItem>>()
         val job = serviceScope.launch(Dispatchers.IO) {
             try {
@@ -1467,6 +1454,12 @@ class PlaybackService : MediaLibraryService() {
                 throw cancelled
             } catch (error: Throwable) {
                 future.setException(error)
+            }
+        }
+        job.invokeOnCompletion {
+            serviceScope.launch {
+                acousticResolutionCount--
+                updateAcousticOpportunity(player)
             }
         }
         future.addListener({ if (future.isCancelled) job.cancel() }, MoreExecutors.directExecutor())
@@ -2310,6 +2303,7 @@ class PlaybackService : MediaLibraryService() {
         player = incoming
         incoming.addListener(playerListener)
         runtime.identitySwitched = true
+        updateAcousticOpportunity(incoming, disrupted = true)
         // Crossfade switches ExoPlayer identity without an AUTO media-item transition.
         // This is the equivalent of finishing the outgoing Queue occurrence.
         progressiveQueue.consumeFixedOccurrence(lastTransitionOccurrenceId)

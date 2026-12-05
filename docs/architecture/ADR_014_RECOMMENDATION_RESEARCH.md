@@ -21,7 +21,7 @@ Settings > Data has two distinct exports. **Personal backup & restore** uses the
 
 **Research participation** provides visible opt-in, withdrawal and local ZIP export. Export requires confirmation and Android's CreateDocument picker, works offline and does not send anything. The separate explicit official-bot submission in Spermer mode remains available for enrolled users. The user controls the saved file; withdrawal cannot recall existing copies.
 
-### ZIP transport schema v2
+### ZIP transport schema v3
 
 The research file is `meowzix-research.zip`, not an importable backup. Contents:
 
@@ -33,11 +33,12 @@ The research file is `meowzix-research.zip`, not an importable backup. Contents:
 | rewards.jsonl | Finalized playback reward labels |
 | decisions.jsonl | Returned recommendations and model provenance, with stable decision IDs |
 | exposures.jsonl | Confirmed generated Smart Queue playback starts linked to a decision, rank and pseudonymized queue occurrence |
+| acoustic_features.jsonl | Up to 2,000 post-consent full-track acoustic snapshots, linked to the catalog by pseudonymous track ID |
 | metrics.json | Descriptive behavior grouped by playback mode, decision counts, and attributed outcomes grouped by actual engine/version/pilot/override |
 
 Each JSONL line is one record; an empty table is an empty file. The ZIP is a full **bounded** snapshot, not an incremental delivery protocol. Deduplicate overlapping exports by participant + event sequence, playback ID for rewards, track ID for catalog, and decision ID for decisions. Older logged decisions receive deterministic enrollment-scoped IDs on export. The checksums detect accidental corruption, not authenticity. Descriptive rates by playback mode are not algorithm outcomes. Attributed rates use only explicitly linked Smart Queue starts with a unique matching terminal event. Decision references are in-memory and attached only after a queue mutation is accepted; no attribution is invented for restored queues, direct picks, manual moves, unlogged tails or other surfaces. Missing/invalid log entries are excluded and counted. This conservative partial coverage is not yet a causal estimate. No fabricated audio vectors or exposure data are included.
 
-### Underlying dataset schema v2
+### Underlying dataset schema v3
 
 | Field | Meaning |
 |---|---|
@@ -51,6 +52,8 @@ Each JSONL line is one record; an empty table is an empty file. The ZIP is a ful
 | events_truncated, catalog_truncated, decision_log_limit_reached | Explicit limits; do not treat capped datasets as complete |
 | decisions_are_not_playback_exposures | A returned recommendation is not evidence that the user saw/heard it |
 | catalog_is_export_time_snapshot | Current metadata is not a causal historical feature snapshot |
+| acoustics_are_export_time_snapshots | Numeric acoustic snapshots available at export, with extraction time relative to consent. They do not reconstruct earlier decision inputs. |
+| acoustic_features_truncated, acoustic_records_excluded | Explicit row cap and exclusions. Absence of a row is not a numerical zero. |
 
 Current bounded export: first 20,000 post-consent events, 10,000 visible catalog rows, first 100 returned tracks/scores per decision, and 4 MiB of best-effort local decision logs. These bounds protect mobile memory/storage. A complete long-running trial still needs paginated/streamed exports and broader occurrence-level attribution across restarts and non-Smart-Queue surfaces; do not infer exposures or historical candidate sets by joining timestamps alone. A research export is separate from application backup. Raw learned feature vectors trained on pre-consent history are deliberately not included; derive research features offline from the consent-scoped history. Genre, release year, global popularity, user tags and track number are excluded.
 

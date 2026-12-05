@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import dev.behradhz.meowzix.domain.recommendation.FullTrackAcousticSchema
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -224,10 +225,25 @@ class ResearchStudy internal constructor(
             val study = requireNotNull(decode(p)) { "Join the study before exporting." }
             val secret = key(p)
             fun token(namespace: String, value: String) = ResearchExperiment.pseudonym(secret, namespace, value)
-            val (events, catalog) = database.withTransaction {
+            val (events, catalog, acoustics) = database.withTransaction {
                 val rows = database.historyDao().researchEvents(study.floor, study.consentedAtMs, MAX_EVENTS + 1)
                 val tracks = database.recommendationDao().researchCatalog(MAX_CATALOG + 1)
-                rows to tracks
+                val schema = FullTrackAcousticSchema
+                val acoustic = database.audioFeatureDao().acousticExportRows(schema.EXTRACTOR, schema.REVISION, schema.VERSION,
+                    study.consentedAtMs, MAX_ACOUSTIC_EXPORT + 1)
+                Triple(rows, tracks, acoustic)
+            }
+            val catalogIds = catalog.take(MAX_CATALOG).mapTo(HashSet()) { it.id }
+            val acousticRows = JSONArray()
+            var acousticExcluded = 0
+            for (record in acoustics.take(MAX_ACOUSTIC_EXPORT)) {
+                val value = FullTrackAcousticRecord.payload(record)
+                if (value == null || record.trackId !in catalogIds) acousticExcluded++
+                else acousticRows.put(value
+                    .put("track", token("track", record.trackId))
+                    .put("acoustic_schema", record.schemaVersion)
+                    .put("extractor_version", record.extractorVersion)
+                    .put("extracted_elapsed_ms", record.generatedAtEpochMs - study.consentedAtMs))
             }
             val selectedEvents = events.take(MAX_EVENTS)
             val eventRows = JSONArray()
@@ -332,6 +348,10 @@ class ResearchStudy internal constructor(
                 .put("decision_log_limit_reached", p[decisionLimitKey] == true)
                 .put("decision_log_best_effort", true)
                 .put("catalog_is_export_time_snapshot", true)
+                .put("acoustics_are_export_time_snapshots", true)
+                .put("acoustic_features_truncated", acoustics.size > MAX_ACOUSTIC_EXPORT)
+                .put("acoustic_records_excluded", acousticExcluded)
+                .put("acoustic_features", acousticRows)
                 .put("decisions_are_not_playback_exposures", true)
                 .put("exposure_scope", "confirmed_smart_queue_starts")
                 .put("exposure_records_excluded", possibleExposures.size - exposureRows.length())
@@ -341,6 +361,8 @@ class ResearchStudy internal constructor(
                 .toString().toByteArray(Charsets.UTF_8)
         }
     }
+
+    private val MAX_ACOUSTIC_EXPORT = 2_000
 
     suspend fun exportPackage(): ByteArray = withContext(Dispatchers.IO) {
         ResearchDatasetPackage.encode(exportJson())

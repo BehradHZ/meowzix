@@ -132,6 +132,8 @@ with the listening-history repository.
 
 ## Audio and privacy
 
+The following describes the earlier cache/model contract. Phase 5 extraction and scheduling are specified in [ADR 013](ADR_013_PLAYBACK_DRIVEN_AUDIO_ANALYSIS.md). Existing model and playback-gain readers retain the legacy contract.
+
 Extractor/schema 2 analyzes a maximum 30-second decoded PCM prefix. It supports PCM WAV directly,
 and Android MediaCodec PCM output (8/16-bit and float), downmixed by channel averaging. It measures
 RMS, zero crossings, silent frames, p90−p10 frame-energy range, Hann-window spectral centroid and

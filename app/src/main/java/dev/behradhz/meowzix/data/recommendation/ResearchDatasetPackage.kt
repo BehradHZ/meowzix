@@ -12,14 +12,18 @@ import org.json.JSONObject
 object ResearchDatasetPackage {
     const val MIME_TYPE = "application/zip"
     const val FILE_NAME = "meowzix-research.zip"
-    const val PACKAGE_SCHEMA = 2
+    const val PACKAGE_SCHEMA = 3
 
     fun encode(json: ByteArray): ByteArray {
         val source = JSONObject(json.toString(Charsets.UTF_8))
         val manifest = JSONObject()
-        val arrayKeys = setOf("events", "catalog", "rewards", "decisions", "exposures")
+        val current = source.optInt("schema_version") >= 3
+        val tables = listOf("events" to "events.jsonl", "catalog" to "tracks.jsonl",
+            "rewards" to "rewards.jsonl", "decisions" to "decisions.jsonl", "exposures" to "exposures.jsonl") +
+            if (current) listOf("acoustic_features" to "acoustic_features.jsonl") else emptyList()
+        val arrayKeys = tables.mapTo(HashSet()) { it.first }
         source.keys().forEach { key -> if (key !in arrayKeys) manifest.put(key, source.get(key)) }
-        manifest.put("package_schema", PACKAGE_SCHEMA)
+        manifest.put("package_schema", if (current) PACKAGE_SCHEMA else 2)
             .put("package_id", UUID.randomUUID().toString())
             .put("data_kind", "meowzix_research")
             .put("export_range", "full_bounded_snapshot")
@@ -37,8 +41,7 @@ object ResearchDatasetPackage {
                 entries.put(name, JSONObject().put("sha256", digest).put("bytes", bytes.size)
                     .put("rows", rows ?: JSONObject.NULL))
             }
-            listOf("events" to "events.jsonl", "catalog" to "tracks.jsonl",
-                "rewards" to "rewards.jsonl", "decisions" to "decisions.jsonl", "exposures" to "exposures.jsonl").forEach { (key, name) ->
+            tables.forEach { (key, name) ->
                 val rows = source.optJSONArray(key) ?: JSONArray()
                 val bytes = ByteArrayOutputStream()
                 for (index in 0 until rows.length()) {

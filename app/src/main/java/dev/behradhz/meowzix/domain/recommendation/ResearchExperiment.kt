@@ -35,7 +35,7 @@ data class ResearchOccurrence(val participantId: UUID, val decisionId: UUID, val
 
 object ResearchExperiment {
     const val PROTOCOL = "music-recommendation-v1"
-    const val EXPORT_SCHEMA = 2
+    const val EXPORT_SCHEMA = 3
 
     // Random UUID is generated once on enrollment, independently of device/account identifiers.
     fun assignment(participantId: UUID): ResearchArm =

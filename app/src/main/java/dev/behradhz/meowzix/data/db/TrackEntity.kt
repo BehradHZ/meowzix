@@ -11,6 +11,7 @@ import androidx.room.PrimaryKey
         Index(value = ["hidden", "normalizedTitle"]),
         Index("normalizedArtist"),
         Index("favorite"),
+        Index(value = ["hidden", "createdAtEpochMs", "id"]),
         Index(value = ["normalizedTitle", "normalizedArtist", "durationMs"]),
     ],
 )
