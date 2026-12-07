@@ -1,11 +1,6 @@
 package dev.behradhz.meowzix.navigation
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
@@ -81,15 +76,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.behradhz.meowzix.domain.playback.NowPlayingTrack
 import dev.behradhz.meowzix.domain.playback.PlaybackState
 import dev.behradhz.meowzix.domain.playback.PlaybackStatus
-import dev.behradhz.meowzix.domain.playback.QueueActionFeedback
-import dev.behradhz.meowzix.domain.playback.QueueActionKind
 import dev.behradhz.meowzix.domain.playback.QueueItem
 import dev.behradhz.meowzix.domain.playback.QueueState
 import dev.behradhz.meowzix.domain.playback.resolveCurrentQueueIndex
 import dev.behradhz.meowzix.feature.nowplaying.NowPlayingRoute
 import dev.behradhz.meowzix.feature.nowplaying.NowPlayingViewModel
 import dev.behradhz.meowzix.ui.components.FloatingChromeGlassSurface
-import dev.behradhz.meowzix.ui.components.GlassSurface
 import dev.behradhz.meowzix.ui.components.floatingChromeFrame
 import dev.behradhz.meowzix.ui.components.TrackArtwork
 import dev.behradhz.meowzix.ui.haptics.MeowzixHapticCue
@@ -97,7 +89,6 @@ import dev.behradhz.meowzix.ui.haptics.rememberMeowzixHaptics
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -312,9 +303,6 @@ internal fun MorphingPlayerOverlay(
     var moreActionsMenuOpen by remember(track.id) { mutableStateOf(false) }
     var moreButtonBounds by remember(track.id) { mutableStateOf<Rect?>(null) }
     var playerSurfaceTopLeft by remember { mutableStateOf(Offset.Zero) }
-    var overlayTopLeft by remember { mutableStateOf(Offset.Zero) }
-    var queueFeedback by remember { mutableStateOf<QueueActionFeedback?>(null) }
-    var queueFeedbackVisible by remember { mutableStateOf(false) }
 
     suspend fun animateTo(target: Float, durationMillis: Int = 360) {
         if (reduceMotion) {
@@ -341,25 +329,11 @@ internal fun MorphingPlayerOverlay(
         }
     }
 
-    LaunchedEffect(viewModel) {
-        viewModel.queueActionFeedback.collectLatest { event ->
-            queueFeedback = event
-            queueFeedbackVisible = true
-            delay(if (event.kind == QueueActionKind.SOURCE_DELETED) 5_000L else 1_550L)
-            queueFeedbackVisible = false
-            delay(260)
-            if (queueFeedback == event) queueFeedback = null
-        }
-    }
-
     // The root app owns Back dispatch; this overlay only publishes visual visibility.
     SideEffect { morphState.updateOverlayVisibility(expansionFraction > 0.02f) }
 
     BoxWithConstraints(
-        modifier = modifier.fillMaxSize().onGloballyPositioned { coordinates ->
-            val origin = coordinates.positionOnScreen()
-            if (origin != Offset.Unspecified) overlayTopLeft = origin
-        },
+        modifier = modifier.fillMaxSize(),
     ) {
         val navigationBottom = WindowInsets.navigationBars
             .asPaddingValues()
@@ -383,15 +357,6 @@ internal fun MorphingPlayerOverlay(
         val horizontalInset = lerp(miniInset, 0.dp, expansionFraction)
         val bottomInset = lerp(collapsedBottom, 0.dp, expansionFraction)
         val playerHeight = lerp(compactHeight, maxHeight, expansionFraction)
-        // Anchor feedback to the ACTUAL mini-player rectangle, not a hard-coded dock size.
-        // Global coordinates share the same screen origin; converting to this layout's
-        // bottom inset follows both dock morph and drag-to-expand on every layout frame.
-        val actualPlayerTop = playerSurfaceTopLeft.y - overlayTopLeft.y
-        val feedbackClearance = if (actualPlayerTop > 0f) {
-            with(density) { (maxHeight.toPx() - actualPlayerTop).toDp() } + 10.dp
-        } else {
-            collapsedBottom + compactHeight + 10.dp
-        }
         val cornerRadius = lerp(28.dp, 0.dp, expansionFraction)
         val playerShape = RoundedCornerShape(cornerRadius)
         val travelPx = with(density) {
@@ -562,75 +527,6 @@ internal fun MorphingPlayerOverlay(
                     )
                 }
             }
-        }
-
-        AnimatedVisibility(
-            visible = queueFeedbackVisible && queueFeedback != null && expansionFraction < 0.16f,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(
-                    start = 30.dp,
-                    end = 30.dp,
-                    bottom = feedbackClearance,
-                ),
-            enter = slideInVertically(
-                animationSpec = tween(if (reduceMotion) 0 else 260, easing = FastOutSlowInEasing),
-                initialOffsetY = { if (reduceMotion) 0 else it / 2 },
-            ) + fadeIn(animationSpec = tween(if (reduceMotion) 0 else 180)),
-            exit = slideOutVertically(
-                animationSpec = tween(if (reduceMotion) 0 else 240, easing = FastOutSlowInEasing),
-                targetOffsetY = { if (reduceMotion) 0 else it / 2 },
-            ) + fadeOut(animationSpec = tween(if (reduceMotion) 0 else 170)),
-        ) {
-            queueFeedback?.let { feedback ->
-                QueueActionFeedbackPill(hazeState = hazeState, feedback = feedback)
-            }
-        }
-    }
-}
-
-@Composable
-private fun QueueActionFeedbackPill(
-    hazeState: HazeState,
-    feedback: QueueActionFeedback,
-) {
-    val prefix = when (feedback.kind) {
-        QueueActionKind.PLAY_NEXT -> "Playing next"
-        QueueActionKind.ADD_TO_END -> "Added to queue"
-        QueueActionKind.REMOVED -> "Removed from queue"
-        QueueActionKind.CLEARED -> "Queue cleared"
-        QueueActionKind.SOURCE_DELETED -> "Deleted from Telegram"
-    }
-    GlassSurface(
-        hazeState = hazeState,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        fallbackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
-        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = if (feedback.kind == QueueActionKind.SOURCE_DELETED) "!" else "✓",
-                style = MaterialTheme.typography.titleMedium,
-                color = if (feedback.kind == QueueActionKind.SOURCE_DELETED)
-                    MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = when (feedback.kind) {
-                    QueueActionKind.CLEARED -> prefix
-                    QueueActionKind.SOURCE_DELETED ->
-                        "Deleted: ${feedback.trackTitle} · Next in 5s"
-                    else -> "$prefix · ${feedback.trackTitle}"
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }

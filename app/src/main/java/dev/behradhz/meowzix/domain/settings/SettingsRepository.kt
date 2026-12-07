@@ -173,6 +173,12 @@ data class AppearanceSettings(
 /** Remembers the user's last Sleep Timer mode independently from the running timer. */
 enum class SleepTimerPresetMode { DURATION, END_OF_TRACK }
 
+/** HOLD preserves the pre-existing opt-in shortcut behavior. */
+enum class VolumeButtonShortcutMode { HOLD, DOUBLE_TAP }
+const val DEFAULT_VOLUME_DOUBLE_TAP_WINDOW_MS = 350
+const val MIN_VOLUME_DOUBLE_TAP_WINDOW_MS = 200
+const val MAX_VOLUME_DOUBLE_TAP_WINDOW_MS = 600
+
 data class PlaybackPreferenceSettings(
     val defaultMode: PlaybackMode = PlaybackMode.ORDERED,
     val artistBalancedShuffle: Boolean = true,
@@ -193,6 +199,8 @@ data class PlaybackPreferenceSettings(
     val sleepTimerLastMinutes: Int = 30,
     val volumeButtonTrackNavigationEnabled: Boolean = false,
     val skipPlayedQueueHistory: Boolean = false,
+    val volumeButtonShortcutMode: VolumeButtonShortcutMode = VolumeButtonShortcutMode.HOLD,
+    val volumeButtonDoubleTapWindowMs: Int = DEFAULT_VOLUME_DOUBLE_TAP_WINDOW_MS,
 )
 
 data class RecommendationPreferenceSettings(
@@ -255,6 +263,8 @@ interface SettingsRepository {
     suspend fun setResumeAfterExternalAudio(enabled: Boolean)
     suspend fun setVolumeButtonTrackNavigationEnabled(enabled: Boolean)
     suspend fun setSkipPlayedQueueHistory(enabled: Boolean) {}
+    suspend fun setVolumeButtonShortcutMode(mode: VolumeButtonShortcutMode) {}
+    suspend fun setVolumeButtonDoubleTapWindowMs(windowMs: Int) {}
     suspend fun setPauseOnMicrophoneRecording(enabled: Boolean) {}
     suspend fun setPlaybackSpeed(speed: Float) {}
     suspend fun setLiveSongCardEnabled(enabled: Boolean)

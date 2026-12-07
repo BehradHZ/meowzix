@@ -35,6 +35,7 @@ import dev.behradhz.meowzix.domain.settings.LiveSongCardStyle
 import dev.behradhz.meowzix.domain.settings.LiveSongSideAction
 import dev.behradhz.meowzix.domain.settings.RecommendationPreferenceSettings
 import dev.behradhz.meowzix.domain.settings.SettingsRepository
+import dev.behradhz.meowzix.domain.settings.VolumeButtonShortcutMode
 import dev.behradhz.meowzix.domain.settings.StoragePolicySettings
 import dev.behradhz.meowzix.domain.settings.ThemePreference
 import dev.behradhz.meowzix.domain.settings.WidgetThemeMode
@@ -285,6 +286,10 @@ class UnifiedSettingsViewModel @Inject constructor(
         launch { settings.setVolumeButtonTrackNavigationEnabled(enabled) }
     fun setSkipPlayedQueueHistory(enabled: Boolean) =
         launch { settings.setSkipPlayedQueueHistory(enabled) }
+    fun setVolumeButtonShortcutMode(mode: VolumeButtonShortcutMode) =
+        launch { settings.setVolumeButtonShortcutMode(mode) }
+    fun setVolumeButtonDoubleTapWindowMs(windowMs: Int) =
+        launch { settings.setVolumeButtonDoubleTapWindowMs(windowMs) }
     fun setSleepTimerFadeEnabled(value: Boolean) = launch { settings.setSleepTimerFadeEnabled(value) }
     fun setSleepTimerMinutes(minutes: Int) = launch {
         val bounded = minutes.coerceIn(5, 180)

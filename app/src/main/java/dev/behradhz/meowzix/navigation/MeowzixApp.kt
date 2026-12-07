@@ -779,8 +779,9 @@ fun MeowzixApp(
         val searchOccludesPlayer = searchActive && (
             imeVisible || (searchScope == DockSearchScope.GLOBAL && searchQuery.isNotBlank())
         )
-        if (!telegramAuthKeyboardVisible && playbackState.currentTrack != null &&
-            (!searchOccludesPlayer || morphingPlayerState.targetExpanded)) {
+        val playerOverlayVisible = !telegramAuthKeyboardVisible && playbackState.currentTrack != null &&
+            (!searchOccludesPlayer || morphingPlayerState.targetExpanded)
+        if (playerOverlayVisible) {
             MorphingPlayerOverlay(
                 hazeState = hazeState,
                 state = playbackState,
@@ -797,6 +798,17 @@ fun MeowzixApp(
                 },
             )
         }
+
+        // Keep feedback subscribed even when Search/IME removes the collapsed player.
+        QueueFeedbackHost(
+            events = playerViewModel.queueActionFeedback,
+            hazeState = hazeState,
+            controls = floatingTouchBounds,
+            dockVisible = !telegramAuthKeyboardVisible,
+            miniPlayerVisible = playerOverlayVisible && !morphingPlayerState.targetExpanded,
+            playerExpanded = morphingPlayerState.targetExpanded || morphingPlayerState.blocksBackgroundBack,
+            reduceMotion = reduceMotion,
+        )
 
         TelegramProxyPanel(
             state = proxyState,

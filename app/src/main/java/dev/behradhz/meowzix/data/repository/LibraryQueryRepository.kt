@@ -290,7 +290,7 @@ class LibraryQueryRepository @Inject constructor(
         val tokenClause = tokens.joinToString(" AND ") {
             """
             (
-                instr(lower(COALESCE(NULLIF(track_search_fts.album, ''), 'unknown album')), ?) > 0
+                instr(COALESCE(NULLIF(LOWER(track_search_fts.album), ''), 'unknown album'), ?) > 0
                 OR instr(COALESCE(NULLIF(track_search_fts.normalizedArtist, ''), 'unknown artist'), ?) > 0
             )
             """.trimIndent()
@@ -351,7 +351,7 @@ class LibraryQueryRepository @Inject constructor(
         LEFT JOIN track_metadata_overrides o ON o.trackId = t.id
         WHERE $whereClause
         GROUP BY
-            COALESCE(NULLIF(track_search_fts.album, ''), 'unknown album'),
+            COALESCE(NULLIF(LOWER(track_search_fts.album), ''), 'unknown album'),
             COALESCE(NULLIF(track_search_fts.normalizedArtist, ''), 'unknown artist')
         ORDER BY name COLLATE NOCASE ASC, artist COLLATE NOCASE ASC
         LIMIT ?
