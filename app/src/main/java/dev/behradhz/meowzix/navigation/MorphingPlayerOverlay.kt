@@ -303,7 +303,6 @@ internal fun MorphingPlayerOverlay(
     var moreActionsMenuOpen by remember(track.id) { mutableStateOf(false) }
     var moreButtonBounds by remember(track.id) { mutableStateOf<Rect?>(null) }
     var playerSurfaceTopLeft by remember { mutableStateOf(Offset.Zero) }
-    var overlayTopLeft by remember { mutableStateOf(Offset.Zero) }
 
     suspend fun animateTo(target: Float, durationMillis: Int = 360) {
         if (reduceMotion) {
@@ -334,10 +333,7 @@ internal fun MorphingPlayerOverlay(
     SideEffect { morphState.updateOverlayVisibility(expansionFraction > 0.02f) }
 
     BoxWithConstraints(
-        modifier = modifier.fillMaxSize().onGloballyPositioned { coordinates ->
-            val origin = coordinates.positionOnScreen()
-            if (origin != Offset.Unspecified) overlayTopLeft = origin
-        },
+        modifier = modifier.fillMaxSize(),
     ) {
         val navigationBottom = WindowInsets.navigationBars
             .asPaddingValues()
@@ -532,9 +528,9 @@ internal fun MorphingPlayerOverlay(
                 }
             }
         }
-
-
     }
+}
+
 @Composable
 private fun CompactMiniPlayerContent(
     state: PlaybackState,
