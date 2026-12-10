@@ -12,8 +12,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -158,19 +156,8 @@ internal fun QueueFeedbackHost(
     searchActive: Boolean,
     reduceMotion: Boolean,
 ) {
-    // Search has its own structural slot. The expanded player is above that slot.
-    if (searchActive && !playerExpanded) return
-    if (playerExpanded) {
-        Box(Modifier.fillMaxSize()) {
-            ActionFeedbackBanner(
-                hazeState, presentation, reduceMotion, slide = false,
-                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(horizontal = 30.dp, vertical = 10.dp),
-            )
-        }
-        return
-    }
+    // Search and the expanded player render feedback in their own layout.
+    if (searchActive || playerExpanded) return
 
     val density = LocalDensity.current
     val imeOrNavigationInsetPx = WindowInsets.ime.union(WindowInsets.navigationBars).getBottom(density)

@@ -794,6 +794,7 @@ fun MeowzixApp(
                 state = playbackState,
                 viewModel = playerViewModel,
                 morphState = morphingPlayerState,
+                headerFeedback = actionFeedback.feedback.takeIf { actionFeedback.visible },
                 dockCompact = dockCompact && !searchActive && !contextualSelectionVisible,
                 canRemoveOffline = libraryState.downloads[playbackState.currentTrack?.id]
                     ?.let { it.hasManagedCopy && it.status == DownloadStatus.COMPLETED } == true,

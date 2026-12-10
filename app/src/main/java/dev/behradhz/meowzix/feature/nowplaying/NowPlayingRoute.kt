@@ -111,6 +111,7 @@ import dev.behradhz.meowzix.R
 import dev.behradhz.meowzix.domain.playback.PlaybackMode
 import dev.behradhz.meowzix.domain.playback.PlaybackState
 import dev.behradhz.meowzix.domain.playback.PlaybackStatus
+import dev.behradhz.meowzix.domain.playback.QueueActionFeedback
 import dev.behradhz.meowzix.domain.playback.QueueActionKind
 import dev.behradhz.meowzix.domain.playback.QueueState
 import dev.behradhz.meowzix.domain.playback.RepeatMode
@@ -225,6 +226,7 @@ fun NowPlayingRoute(
     lyricsViewModel: NowPlayingLyricsViewModel = hiltViewModel(),
     libraryTools: LibraryToolsViewModel = hiltViewModel(),
     showStandaloneDeletionNotice: Boolean = true,
+    headerFeedback: QueueActionFeedback? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val queueState by viewModel.queueState.collectAsStateWithLifecycle()
@@ -277,15 +279,15 @@ fun NowPlayingRoute(
         if (!panels.collapseForeground()) onArtworkSwipeDown()
     }
 
-    var deletedSourceNotice by remember { mutableStateOf<String?>(null) }
+    // The main app shares one timed presentation; standalone keyguard keeps deletion-only feedback.
+    var standaloneFeedback by remember { mutableStateOf<QueueActionFeedback?>(null) }
     LaunchedEffect(viewModel, showStandaloneDeletionNotice) {
-        deletedSourceNotice = null
+        standaloneFeedback = null
         if (!showStandaloneDeletionNotice) return@LaunchedEffect
         viewModel.queueActionFeedback.filter { it.kind == QueueActionKind.SOURCE_DELETED }.collectLatest { feedback ->
-            deletedSourceNotice =
-                "\"${feedback.trackTitle}\" was deleted from Telegram. Skipping in 5 seconds."
+            standaloneFeedback = feedback
             delay(5_000L)
-            deletedSourceNotice = null
+            standaloneFeedback = null
         }
     }
 
@@ -326,6 +328,7 @@ fun NowPlayingRoute(
         MaterialTheme(colorScheme = effectiveColors) {
             Box(Modifier.fillMaxSize()) {
             NowPlayingScreen(
+                headerFeedback = headerFeedback ?: standaloneFeedback,
                 state = state,
                 queueState = queueState,
                 inlineQueueViewModel = inlineQueueViewModel,
@@ -386,23 +389,6 @@ fun NowPlayingRoute(
                 onLyricsRestoreAutomatic = lyricsViewModel::restoreAutomaticLyrics,
                 onLyricSeek = lyricsViewModel::seekToLine,
             )
-            deletedSourceNotice?.let { message ->
-                Surface(
-                    modifier = Modifier.align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(horizontal = 20.dp, vertical = 116.dp),
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                    shadowElevation = 8.dp,
-                ) {
-                    Text(
-                        message,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            }
             }
         }
     }
@@ -452,6 +438,7 @@ fun NowPlayingRoute(
 
 @Composable
 private fun NowPlayingScreen(
+    headerFeedback: QueueActionFeedback?,
     state: PlaybackState,
     queueState: QueueState,
     inlineQueueViewModel: QueueViewModel,
@@ -536,6 +523,8 @@ private fun NowPlayingScreen(
                 val artSize = landscapeArtworkSize(maxWidth, maxHeight)
                 Column(Modifier.fillMaxSize()) {
                     PlayerHeader(
+                        feedback = headerFeedback,
+                        reduceMotion = reduceMotion,
                         currentTrackId = track.id,
                         currentTrackTitle = track.title,
                         hazeState = landscapeHaze,
@@ -1039,6 +1028,8 @@ private fun NowPlayingScreen(
         ) {
             Box(Modifier.fillMaxWidth().then(queueDragGesture)) {
                 PlayerHeader(
+                feedback = headerFeedback,
+                reduceMotion = reduceMotion,
                 currentTrackId = track.id,
                         currentTrackTitle = track.title,
                 hazeState = hazeState,
@@ -1434,6 +1425,8 @@ internal fun backdropSourceArtwork(settledRef: String?, transition: ArtworkBackd
 
 @Composable
 private fun PlayerHeader(
+    feedback: QueueActionFeedback?,
+    reduceMotion: Boolean,
     currentTrackId: UUID,
     currentTrackTitle: String,
     hazeState: HazeState,
@@ -1546,6 +1539,13 @@ private fun PlayerHeader(
                     modifier = Modifier.size(30.dp),
                 )
             }
+            PlayerHeaderFeedbackContent(
+                // Preserve an open action menu and its gesture.
+                feedback = feedback.takeUnless { menuExpanded || dragInProgress },
+                reduceMotion = reduceMotion,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            ) {
+            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
             Spacer(Modifier.weight(1f))
             Text(
                 text = "Now Playing",
@@ -1694,6 +1694,8 @@ private fun PlayerHeader(
                     draggedRemoveRequest = draggedRemoveRequest,
                     onActionBoundsChanged = { index, bounds -> actionBounds[index] = bounds },
                 )
+            }
+            }
             }
         }
     }

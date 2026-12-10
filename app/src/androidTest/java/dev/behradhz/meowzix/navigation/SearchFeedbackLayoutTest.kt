@@ -58,7 +58,7 @@ class SearchFeedbackLayoutTest {
             val dock = compose.onNodeWithTag("dock").getUnclippedBoundsInRoot()
             assertTrue(slot.bottom <= results.top)
             assertTrue(results.bottom <= dock.top)
-            assertTrue(results.height > 0.dp)
+            assertTrue(results.bottom > results.top)
         }
         assertOrder()
         val before = compose.onNodeWithTag("results").getUnclippedBoundsInRoot()
