@@ -1,14 +1,20 @@
 package dev.behradhz.meowzix.data.telegram
 
+import android.content.Context
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.behradhz.meowzix.BuildConfig
+import dev.behradhz.meowzix.data.recommendation.ResearchDatasetPackage
 import dev.behradhz.meowzix.domain.settings.SettingsRepository
 import dev.behradhz.meowzix.domain.telegram.OfficialCommunity
 import dev.behradhz.meowzix.domain.telegram.OfficialDelivery
 import dev.behradhz.meowzix.domain.telegram.TelegramAuthStep
 import dev.behradhz.meowzix.domain.telegram.TelegramRepository
+import java.io.File
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
@@ -16,6 +22,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.drinkless.tdlib.TdApi
@@ -23,6 +30,7 @@ import org.drinkless.tdlib.TdApi
 /** User-invoked operations only. Never send via an adapter that has changed accounts. */
 @Singleton
 class OfficialCommunityRepository @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val telegram: TelegramRepository,
     private val settings: SettingsRepository,
 ) {
@@ -85,6 +93,50 @@ class OfficialCommunityRepository @Inject constructor(
             requireSession(client, account)
             client.sendBound(TdApi.JoinChat(chat.id))
             member(client.sendBound(TdApi.GetSupergroup(groupId)).status)
+        }
+    }
+
+    suspend fun sendResearch(
+        prepare: suspend () -> ByteArray,
+        reserveSubmission: suspend () -> Boolean = { true },
+        stillConsented: suspend () -> Boolean,
+    ): OfficialDelivery = lock.withLock {
+        val (client, account) = withTimeout(15_000L) { session() }
+        val chat = withTimeout(15_000L) { bot(client) }
+        check(stillConsented()) { "Research participation or network settings changed." }
+        val bytes = prepare()
+        require(bytes.isNotEmpty() && bytes.size <= 19 * 1024 * 1024) { "Research ZIP exceeds the submission limit." }
+        // Private cache only. Keep a pending upload's source if delivery is uncertain.
+        val folder = File(context.cacheDir, "research-submission/" + UUID.randomUUID())
+        val file = File(folder, ResearchDatasetPackage.FILE_NAME)
+        var retain = false
+        try {
+            withContext(Dispatchers.IO) {
+                check(folder.mkdirs())
+                file.writeBytes(bytes)
+            }
+            withTimeout(15_000L) { requireSession(client, account) }
+            check(stillConsented()) { "Research participation or network settings changed." }
+            val start = deliver(client, chat.id) {
+                client.sendBound(TdApi.SendBotStartMessage(OfficialCommunity.BOT_USER_ID, chat.id, "app"))
+            }
+            if (start != OfficialDelivery.CONFIRMED) return@withLock start
+            withTimeout(15_000L) { requireSession(client, account) }
+            check(stillConsented()) { "Research participation or network settings changed." }
+            check(reserveSubmission()) { "Submission already started or collection disabled." }
+            if (!stillConsented()) return@withLock OfficialDelivery.REJECTED
+            retain = true // Cancellation/timeout after dispatch may leave a TDLib upload pending.
+            val result = deliver(client, chat.id) {
+                client.sendBound(TdApi.SendMessage(chat.id, null, null, null, null,
+                    TdApi.InputMessageDocument(
+                        TdApi.InputDocument(TdApi.InputFileLocal(file.absolutePath), null, true),
+                        TdApi.FormattedText("meowzix_research_v1", null),
+                    )))
+            }
+            retain = result == OfficialDelivery.UNKNOWN
+            result
+        } finally {
+            if (!retain) folder.deleteRecursively()
         }
     }
 

@@ -97,6 +97,17 @@ interface HistoryDao {
     @Query("SELECT eventSequence AS sequence, * FROM listening_events WHERE eventSequence > :after AND eventSequence <= :through AND (type NOT IN ('PLAY_COMPLETED', 'PLAY_STOPPED', 'SKIPPED_EARLY', 'SKIPPED_LATE', 'QUEUE_REMOVED') OR outcomeKey IS NOT NULL) ORDER BY eventSequence LIMIT :limit")
     suspend fun trainingEventPage(after: Long, limit: Int, through: Long = Long.MAX_VALUE): List<SequencedListeningEvent>
 
+    /** No history or partially observed playback from before explicit study enrollment. */
+    @Query("""
+        SELECT e.* FROM listening_events e
+        WHERE e.eventSequence > :floor AND e.occurredAtEpochMs >= :consentedAt
+        AND NOT EXISTS (SELECT 1 FROM listening_events prior
+            WHERE prior.playbackInstanceId = e.playbackInstanceId
+            AND (prior.eventSequence <= :floor OR prior.occurredAtEpochMs < :consentedAt))
+        ORDER BY e.eventSequence LIMIT :limit
+    """)
+    suspend fun researchEvents(floor: Long, consentedAt: Long, limit: Int): List<ListeningEventEntity>
+
     @Query("SELECT eventSequence AS sequence, * FROM listening_events ORDER BY eventSequence")
     suspend fun sequencedEvents(): List<SequencedListeningEvent>
 
@@ -114,6 +125,11 @@ interface HistoryDao {
 
     @Query("SELECT COUNT(*) FROM listening_events WHERE sessionId = :sessionId AND type = 'PLAY_STARTED' AND eventSequence > :floor")
     suspend fun sessionPosition(sessionId: String, floor: Long): Int
+
+    /** Actual session start, not the oldest row in a bounded recent-event window. */
+    @Query("SELECT startedAtEpochMs FROM listening_sessions WHERE id = :sessionId LIMIT 1")
+    suspend fun sessionStartedAt(sessionId: String): Long?
+
 
     /** Restore the same aggregates used by live ranking without racing new playback writes. */
     @Transaction

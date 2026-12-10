@@ -1,5 +1,8 @@
 package dev.behradhz.meowzix.data.settings
 
+import dev.behradhz.meowzix.data.recommendation.AudioFeaturePermission
+import kotlinx.coroutines.sync.withLock
+
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.floatPreferencesKey
@@ -32,13 +35,13 @@ import dev.behradhz.meowzix.domain.settings.LiveSongCardStyle
 import dev.behradhz.meowzix.domain.settings.LiveSongSideAction
 import dev.behradhz.meowzix.domain.settings.RecommendationPreferenceSettings
 import dev.behradhz.meowzix.domain.settings.SettingsRepository
-import dev.behradhz.meowzix.domain.settings.SleepTimerPresetMode
-import dev.behradhz.meowzix.domain.settings.StoragePolicySettings
-import dev.behradhz.meowzix.domain.settings.TelegramForwardSettings
 import dev.behradhz.meowzix.domain.settings.VolumeButtonShortcutMode
 import dev.behradhz.meowzix.domain.settings.DEFAULT_VOLUME_DOUBLE_TAP_WINDOW_MS
 import dev.behradhz.meowzix.domain.settings.MIN_VOLUME_DOUBLE_TAP_WINDOW_MS
 import dev.behradhz.meowzix.domain.settings.MAX_VOLUME_DOUBLE_TAP_WINDOW_MS
+import dev.behradhz.meowzix.domain.settings.SleepTimerPresetMode
+import dev.behradhz.meowzix.domain.settings.StoragePolicySettings
+import dev.behradhz.meowzix.domain.settings.TelegramForwardSettings
 import dev.behradhz.meowzix.domain.settings.TelegramPlaylistSection
 import dev.behradhz.meowzix.domain.settings.telegramPlaylistSectionKey
 import dev.behradhz.meowzix.domain.settings.ThemePreference
@@ -92,7 +95,6 @@ class DataStoreSettingsRepository @Inject constructor(
     override val telegramConnectReminderDismissed: Flow<Boolean> = safeData.map { values ->
         values[TELEGRAM_CONNECT_REMINDER_DISMISSED] ?: false
     }
-
     override val dismissedAnnouncementIds: Flow<Set<String>> = safeData.map { it[DISMISSED_ANNOUNCEMENTS].orEmpty() }
     override suspend fun dismissAnnouncement(id: String) {
         context.settingsDataStore.edit { p -> p[DISMISSED_ANNOUNCEMENTS] = p[DISMISSED_ANNOUNCEMENTS].orEmpty() + id }
@@ -129,6 +131,7 @@ class DataStoreSettingsRepository @Inject constructor(
             playerSeekBarStyle = values[PLAYER_SEEKBAR_STYLE].enumOrDefault(PlayerSeekBarStyle.WAVEFORM),
             launcherIconSource = values[LAUNCHER_ICON_SOURCE].enumOrDefault(LauncherIconColorSource.APP_THEME),
             spermerModeEnabled = values[SPERMER_MODE_ENABLED] ?: false,
+            highlightExplorationInQueue = values[HIGHLIGHT_EXPLORATION_IN_QUEUE] ?: false,
         )
     }
 
@@ -141,6 +144,7 @@ class DataStoreSettingsRepository @Inject constructor(
             resumeOnLaunch = values[RESUME_ON_LAUNCH] ?: true,
             resumeAfterExternalAudio = values[RESUME_AFTER_EXTERNAL_AUDIO] ?: false,
             volumeButtonTrackNavigationEnabled = values[VOLUME_BUTTON_TRACK_NAVIGATION] ?: false,
+            skipPlayedQueueHistory = values[SKIP_PLAYED_QUEUE_HISTORY] ?: false,
             volumeButtonShortcutMode = values[VOLUME_BUTTON_SHORTCUT_MODE]
                 .enumOrDefault(VolumeButtonShortcutMode.HOLD),
             volumeButtonDoubleTapWindowMs = (values[VOLUME_BUTTON_DOUBLE_TAP_WINDOW_MS]
@@ -177,6 +181,8 @@ class DataStoreSettingsRepository @Inject constructor(
 
     override suspend fun recordShuffleExposure(trackId: UUID) {
         context.settingsDataStore.edit { values ->
+            // Keep the privacy gate atomic with the exposure write.
+            if (values[SMART_RECOMMENDATIONS] == false) return@edit
             val recent = (values[RECENT_SHUFFLE_TRACK_IDS] ?: "").split(',')
                 .filter { it.isNotBlank() && it != trackId.toString() }
             values[RECENT_SHUFFLE_TRACK_IDS] = (listOf(trackId.toString()) + recent.take(159)).joinToString(",")
@@ -209,10 +215,13 @@ class DataStoreSettingsRepository @Inject constructor(
             }
         }
     }
+    override suspend fun setHighlightExplorationInQueue(enabled: Boolean) = set(HIGHLIGHT_EXPLORATION_IN_QUEUE, enabled)
     override suspend fun setResumeOnLaunch(enabled: Boolean) = set(RESUME_ON_LAUNCH, enabled)
     override suspend fun setResumeAfterExternalAudio(enabled: Boolean) = set(RESUME_AFTER_EXTERNAL_AUDIO, enabled)
     override suspend fun setVolumeButtonTrackNavigationEnabled(enabled: Boolean) =
         set(VOLUME_BUTTON_TRACK_NAVIGATION, enabled)
+    override suspend fun setSkipPlayedQueueHistory(enabled: Boolean) =
+        set(SKIP_PLAYED_QUEUE_HISTORY, enabled)
     override suspend fun setVolumeButtonShortcutMode(mode: VolumeButtonShortcutMode) =
         setEnum(VOLUME_BUTTON_SHORTCUT_MODE, mode)
     override suspend fun setVolumeButtonDoubleTapWindowMs(windowMs: Int) {
@@ -242,8 +251,18 @@ class DataStoreSettingsRepository @Inject constructor(
             if (mode == SleepTimerPresetMode.DURATION) it[SLEEP_TIMER_LAST_MINUTES] = minutes.coerceIn(5, 180)
         }
     }
-    override suspend fun setSmartRecommendationsEnabled(enabled: Boolean) = set(SMART_RECOMMENDATIONS, enabled)
-    override suspend fun setAudioAnalysisEnabled(enabled: Boolean) = set(AUDIO_ANALYSIS, enabled)
+    override suspend fun setSmartRecommendationsEnabled(enabled: Boolean): Unit = AudioFeaturePermission.mu.withLock {
+        context.settingsDataStore.edit { values ->
+            values[SMART_RECOMMENDATIONS] = enabled
+            if (!enabled && values[DEFAULT_PLAYBACK_MODE] == PlaybackMode.SMART_SHUFFLE.name) {
+                values[DEFAULT_PLAYBACK_MODE] = PlaybackMode.ORDERED.name
+            }
+        }
+        Unit
+    }
+    override suspend fun setAudioAnalysisEnabled(enabled: Boolean) = AudioFeaturePermission.mu.withLock {
+        set(AUDIO_ANALYSIS, enabled)
+    }
     override suspend fun setDiagnosticsVisible(enabled: Boolean) = set(DIAGNOSTICS_VISIBLE, enabled)
 
     override suspend fun setTemporaryCacheBudgetBytes(bytes: Long) {
@@ -290,7 +309,12 @@ class DataStoreSettingsRepository @Inject constructor(
             it[COLOR_THEME] = ColorThemePreference.CUSTOM.name
         }
     }
-    override suspend fun setDefaultPlaybackMode(mode: PlaybackMode) = setEnum(DEFAULT_PLAYBACK_MODE, mode)
+    override suspend fun setDefaultPlaybackMode(mode: PlaybackMode) {
+        context.settingsDataStore.edit { values ->
+            if (mode == PlaybackMode.SMART_SHUFFLE && values[SMART_RECOMMENDATIONS] == false) return@edit
+            values[DEFAULT_PLAYBACK_MODE] = mode.name
+        }
+    }
     override suspend fun setDefaultRepeatMode(mode: RepeatMode) = setEnum(DEFAULT_REPEAT_MODE, mode)
 
     override suspend fun setLyricsTextScalePercent(percent: Int) {
@@ -338,6 +362,7 @@ class DataStoreSettingsRepository @Inject constructor(
         val PLAYER_SEEKBAR_STYLE = stringPreferencesKey("player_seekbar_style")
         val LAUNCHER_ICON_SOURCE = stringPreferencesKey("launcher_icon_color_source")
         val SPERMER_MODE_ENABLED = booleanPreferencesKey("spermer_mode_enabled")
+        val HIGHLIGHT_EXPLORATION_IN_QUEUE = booleanPreferencesKey("highlight_exploration_in_queue")
         val DEFAULT_PLAYBACK_MODE = stringPreferencesKey("default_playback_mode")
         val ARTIST_BALANCED_SHUFFLE = booleanPreferencesKey("artist_balanced_shuffle")
         val ARTIST_SHUFFLE_ALPHA = floatPreferencesKey("artist_shuffle_alpha")
@@ -347,6 +372,7 @@ class DataStoreSettingsRepository @Inject constructor(
         val RESUME_AFTER_EXTERNAL_AUDIO = booleanPreferencesKey("resume_after_external_audio")
         val PAUSE_ON_MICROPHONE_RECORDING = booleanPreferencesKey("pause_on_microphone_recording")
         val VOLUME_BUTTON_TRACK_NAVIGATION = booleanPreferencesKey("volume_button_track_navigation")
+        val SKIP_PLAYED_QUEUE_HISTORY = booleanPreferencesKey("skip_played_queue_history")
         val VOLUME_BUTTON_SHORTCUT_MODE = stringPreferencesKey("volume_button_shortcut_mode")
         val VOLUME_BUTTON_DOUBLE_TAP_WINDOW_MS = intPreferencesKey("volume_button_double_tap_window_ms")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")

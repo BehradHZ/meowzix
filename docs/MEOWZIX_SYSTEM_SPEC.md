@@ -2679,13 +2679,13 @@ Optional album/artist metadata provider.
 
 Must be separate from Telegram and local playback correctness.
 
-## Future F — Audio Analysis
+## Phase 5 — On-device acoustic analysis
 
-BPM, key, loudness, energy, embeddings, etc.
+While playback is stable, the existing Smart Recommendations and Local Audio Analysis settings permit a single on-device worker to analyze the current track, then eligible tracks in library-addition order. Any complete, readable training-eligible TrackSource can supply decoded bytes.
 
-This is explicitly not part of Smart Shuffle v1.
+The full-track representation includes versioned global, relative segment and boundary measurements. Missing features are explicit. Existing model artifacts keep their original acoustic feature schema. Local extraction does not imply research participation or sharing. Consent-scoped exports identify acoustic rows as export-time snapshots.
 
-Audio analysis is source-agnostic: any readable, training-eligible TrackSource may supply bytes for feature extraction.
+[ADR 013](architecture/ADR_013_PLAYBACK_DRIVEN_AUDIO_ANALYSIS.md) defines the DSP, resource and persistence contracts. Learned embeddings and recommendation changes are subsequent phases.
 
 ## Future G — Advanced Personalization Models
 
@@ -2733,7 +2733,9 @@ Pure shuffle:
 - completion rate
 ```
 
-These metrics stay local unless the user explicitly opts into diagnostics.
+These metrics stay local unless the user explicitly opts into diagnostics. Diagnostics alone never grants research sharing permission.
+
+The optional music recommendation research protocol compares a traditional ranked-list control with a future genuine generative sequential model. See [ADR 014](architecture/ADR_014_RECOMMENDATION_RESEARCH.md). Participation requires separate informed opt-in; assignment is randomized and persistent per enrollment, while a Spermer-only QA override is explicitly flagged. Until a genuine generator is registered and ready, all installations use the ranker and outputs are labeled as pilot data. Research exports are user-initiated local files, never automatically uploaded. Nonparticipants and Pure Shuffle are not enrolled or altered.
 
 The app MAY compare Smart vs Pure behavior locally, but must not silently turn Pure Shuffle into an experiment.
 

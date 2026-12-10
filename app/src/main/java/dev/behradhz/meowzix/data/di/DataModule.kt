@@ -5,6 +5,7 @@ import androidx.room.Room
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
+import dagger.multibindings.Multibinds
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
@@ -35,6 +36,8 @@ import dev.behradhz.meowzix.data.db.MIGRATION_18_19
 import dev.behradhz.meowzix.data.db.MIGRATION_19_20
 import dev.behradhz.meowzix.data.db.MIGRATION_20_21
 import dev.behradhz.meowzix.data.db.MIGRATION_21_22
+import dev.behradhz.meowzix.data.db.MIGRATION_22_23
+import dev.behradhz.meowzix.data.db.MIGRATION_23_24
 import dev.behradhz.meowzix.data.db.LoudnessAnalysisDao
 import dev.behradhz.meowzix.data.db.MeowzixDatabase
 import dev.behradhz.meowzix.data.db.PlaylistDao
@@ -48,8 +51,12 @@ import dev.behradhz.meowzix.data.history.RoomListeningHistoryRepository
 import dev.behradhz.meowzix.data.localmedia.LocalMediaScanner
 import dev.behradhz.meowzix.data.localmedia.MediaStoreScanner
 import dev.behradhz.meowzix.data.recommendation.AndroidPcmAudioFeatureExtractor
+import dev.behradhz.meowzix.data.recommendation.AudioAnalysisAdmission
+import dev.behradhz.meowzix.data.recommendation.AudioAnalysisResourcePolicy
+import dev.behradhz.meowzix.data.recommendation.AudioFeatureExtractionCoordinator
 import dev.behradhz.meowzix.data.recommendation.DataStoreRecommendationFeedbackRepository
-import dev.behradhz.meowzix.data.recommendation.HeuristicRecommendationEngine
+import dev.behradhz.meowzix.data.recommendation.ResearchRecommendationRouter
+import dev.behradhz.meowzix.domain.recommendation.GenerativeResearchProvider
 import dev.behradhz.meowzix.data.recommendation.LocalLinearPersonalizationModel
 import dev.behradhz.meowzix.data.recommendation.RoomLoudnessNormalizationRepository
 import dev.behradhz.meowzix.data.repository.LocalMusicLibraryRepository
@@ -72,6 +79,7 @@ import dev.behradhz.meowzix.domain.playback.PlaybackController
 import dev.behradhz.meowzix.domain.playback.QueueRepository
 import dev.behradhz.meowzix.domain.playback.RemoteTrackPlaybackResolver
 import dev.behradhz.meowzix.domain.recommendation.AudioFeatureExtractor
+import dev.behradhz.meowzix.domain.recommendation.FullTrackAcousticRepository
 import dev.behradhz.meowzix.domain.recommendation.PersonalizationModel
 import dev.behradhz.meowzix.domain.recommendation.RecommendationEngine
 import dev.behradhz.meowzix.domain.recommendation.RecommendationFeedbackRepository
@@ -99,9 +107,12 @@ abstract class RepositoryModule {
     @Binds @Singleton abstract fun bindRemoteTrackPlaybackResolver(impl: TdLibRemoteTrackPlaybackResolver): RemoteTrackPlaybackResolver
     @Binds @Singleton abstract fun bindDownloadRepository(impl: ResilientDownloadRepository): DownloadRepository
     @Binds @Singleton abstract fun bindSettingsRepository(impl: DataStoreSettingsRepository): SettingsRepository
+    @Binds @Singleton abstract fun bindFullTrackAcoustics(impl: AudioFeatureExtractionCoordinator): FullTrackAcousticRepository
+    @Binds abstract fun bindAudioAnalysisAdmission(impl: AudioAnalysisResourcePolicy): AudioAnalysisAdmission
     @Binds @Singleton abstract fun bindPlaylistRepository(impl: RoomPlaylistRepository): PlaylistRepository
     @Binds @Singleton abstract fun bindListeningHistoryRepository(impl: RoomListeningHistoryRepository): ListeningHistoryRepository
-    @Binds @Singleton abstract fun bindRecommendationEngine(impl: HeuristicRecommendationEngine): RecommendationEngine
+    @Binds @Singleton abstract fun bindRecommendationEngine(impl: ResearchRecommendationRouter): RecommendationEngine
+    @Multibinds abstract fun generativeResearchProviders(): Set<GenerativeResearchProvider>
     @Binds @Singleton abstract fun bindRecommendationFeedbackRepository(impl: DataStoreRecommendationFeedbackRepository): RecommendationFeedbackRepository
     @Binds @Singleton abstract fun bindPersonalizationModel(impl: LocalLinearPersonalizationModel): PersonalizationModel
     @Binds @Singleton abstract fun bindAudioFeatureExtractor(impl: AndroidPcmAudioFeatureExtractor): AudioFeatureExtractor
@@ -140,6 +151,8 @@ object DatabaseModule {
                 MIGRATION_19_20,
                 MIGRATION_20_21,
                 MIGRATION_21_22,
+                MIGRATION_22_23,
+                MIGRATION_23_24,
             )
             .addCallback(TRACK_SEARCH_DATABASE_CALLBACK)
             .build()

@@ -39,6 +39,17 @@ interface AudioFeatureExtractor {
      * decoded safely. Implementations must do all decoding/analysis away from the main thread.
      */
     suspend fun extract(trackId: UUID, source: AudioFeatureSource): AudioFeatureVector?
+
+    suspend fun extractFull(
+        source: AudioFeatureSource,
+        checkpoint: suspend () -> Unit,
+        vectors: Set<AcousticVector> = emptySet(),
+    ): FullTrackAcoustics? = null
+}
+
+/** Separate from the frozen acoustic inputs in existing ranker artifacts. */
+interface FullTrackAcousticRepository {
+    suspend fun acousticsFor(trackId: UUID): FullTrackAcoustics?
 }
 
 object AudioFeatureVectorCodec {

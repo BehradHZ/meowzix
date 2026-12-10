@@ -11,6 +11,7 @@ data class QueueItem(
     val occurrenceId: UUID = id,
     val origin: QueueItemOrigin = QueueItemOrigin.MANUAL,
     val groupId: UUID? = null,
+    val selectedForExploration: Boolean = false,
 )
 
 data class QueueState(

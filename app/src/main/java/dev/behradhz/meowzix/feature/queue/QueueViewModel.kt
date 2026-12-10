@@ -9,6 +9,7 @@ import dev.behradhz.meowzix.domain.library.MusicLibraryRepository
 import dev.behradhz.meowzix.core.model.Track
 import dev.behradhz.meowzix.domain.playback.QueueItem
 import dev.behradhz.meowzix.domain.settings.LibrarySelectionAction
+import dev.behradhz.meowzix.domain.settings.SettingsRepository
 import dev.behradhz.meowzix.domain.settings.selectionShouldLike
 import dev.behradhz.meowzix.domain.library.RemoveTrackFromLocations
 import dev.behradhz.meowzix.domain.library.QueueTrackStatus
@@ -36,6 +37,7 @@ data class QueueAuxState(
     val statuses: Map<UUID, QueueTrackStatus> = emptyMap(),
     val downloads: Map<UUID, OfflineDownload> = emptyMap(),
     val playlists: List<PlaylistSummary> = emptyList(),
+    val highlightExploration: Boolean = false,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -46,6 +48,7 @@ class QueueViewModel @Inject constructor(
     private val downloads: DownloadRepository,
     private val trackRemoval: RemoveTrackFromLocations,
     private val playlists: PlaylistRepository,
+    private val settings: SettingsRepository,
 ) : ViewModel() {
     val state = queueRepository.queueState
     private val _aux = MutableStateFlow(QueueAuxState())
@@ -54,6 +57,12 @@ class QueueViewModel @Inject constructor(
     val removalErrors = _removalErrors.asSharedFlow()
 
     init {
+        viewModelScope.launch {
+            settings.appearanceSettings.map { it.spermerModeEnabled && it.highlightExplorationInQueue }
+                .distinctUntilChanged().collect { enabled ->
+                    _aux.update { it.copy(highlightExploration = enabled) }
+                }
+        }
         viewModelScope.launch {
             state
                 .map { queue -> queue.items.map { it.id }.distinct() }

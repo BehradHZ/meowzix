@@ -18,6 +18,7 @@ import dev.behradhz.meowzix.domain.playback.AudioVisualizerRepository
 import dev.behradhz.meowzix.domain.playback.PlaybackMode
 import dev.behradhz.meowzix.domain.playback.RepeatMode
 import dev.behradhz.meowzix.playback.SleepTimerManager
+import dev.behradhz.meowzix.data.recommendation.ResearchStudy
 import dev.behradhz.meowzix.domain.recommendation.RecommendationFeedbackAction
 import dev.behradhz.meowzix.domain.recommendation.RecommendationFeedbackRepository
 import dev.behradhz.meowzix.domain.settings.AppearanceSettings
@@ -32,9 +33,9 @@ import dev.behradhz.meowzix.domain.settings.PlayerSeekBarStyle
 import dev.behradhz.meowzix.domain.settings.LauncherIconColorSource
 import dev.behradhz.meowzix.domain.settings.LiveSongCardStyle
 import dev.behradhz.meowzix.domain.settings.LiveSongSideAction
-import dev.behradhz.meowzix.domain.settings.VolumeButtonShortcutMode
 import dev.behradhz.meowzix.domain.settings.RecommendationPreferenceSettings
 import dev.behradhz.meowzix.domain.settings.SettingsRepository
+import dev.behradhz.meowzix.domain.settings.VolumeButtonShortcutMode
 import dev.behradhz.meowzix.domain.settings.StoragePolicySettings
 import dev.behradhz.meowzix.domain.settings.ThemePreference
 import dev.behradhz.meowzix.domain.settings.WidgetThemeMode
@@ -88,22 +89,39 @@ class UnifiedSettingsViewModel @Inject constructor(
     private val playbackController: PlaybackController,
     private val audioVisualizerRepository: AudioVisualizerRepository,
     private val sleepTimer: SleepTimerManager,
+    private val research: ResearchStudy,
     private val officialCommunity: dev.behradhz.meowzix.data.telegram.OfficialCommunityRepository,
     private val officialAnnouncementFeed: dev.behradhz.meowzix.data.telegram.OfficialAnnouncementFeed,
     library: MusicLibraryRepository,
 ) : ViewModel() {
+    val researchEnrollment = research.enrollment.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    val assignedResearchArm = research.assignedArm.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    val researchSubmission = research.submission.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    fun prepareResearchAssignment() = launch {
+        if (settings.appearanceSettings.first().spermerModeEnabled) research.prepareAssignment()
+    }
     val announcements = officialAnnouncementFeed.announcements
     val announcementStatus = officialAnnouncementFeed.status
+
+    suspend fun enrollResearch() = research.enroll()
+    suspend fun withdrawResearch() = research.withdraw()
+    suspend fun exportResearch(): ByteArray = research.exportPackage()
+    suspend fun canShareResearch(): Boolean = research.enrollment.first() != null &&
+        !settings.networkPlaybackSettings.first().offlineMode
 
     private val _communityBusy = MutableStateFlow(false)
     val communityBusy = _communityBusy.asStateFlow()
     private val _communityStatus = MutableStateFlow("")
     val communityStatus = _communityStatus.asStateFlow()
+    private val _researchDeliveryStatus = MutableStateFlow("")
+    val researchDeliveryStatus = _researchDeliveryStatus.asStateFlow()
+
     fun performOfficialAction(action: String) = launch {
         if (_communityBusy.value) return@launch
         _communityBusy.value = true
-        val status = _communityStatus
-        status.value = "Connecting…"
+        val status = if (action == "send") _researchDeliveryStatus else _communityStatus
+        status.value = if (action == "send") "Preparing and sending research ZIP…" else "Connecting…"
         try {
             check(!settings.networkPlaybackSettings.first().offlineMode)
             check(telegram.authState.value.step is dev.behradhz.meowzix.domain.telegram.TelegramAuthStep.Ready)
@@ -111,6 +129,22 @@ class UnifiedSettingsViewModel @Inject constructor(
                 "start" -> status.value = deliveryLabel(officialCommunity.startBot(), "Bot start message sent to Telegram.")
                 "channel" -> status.value = if (officialCommunity.joinChannel()) "Channel membership confirmed."
                     else "Join requested; membership not yet confirmed."
+                "send" -> {
+                    val enrollment = requireNotNull(research.enrollment.first())
+                    check(research.submission.first() == null) { "Submission already started." }
+                    val delivery = officialCommunity.sendResearch(
+                        prepare = { research.exportPackage() },
+                        reserveSubmission = { research.beginSubmission(enrollment) },
+                    ) {
+                        research.enrollment.first() == enrollment && research.collectionAllowed() &&
+                            settings.appearanceSettings.first().spermerModeEnabled &&
+                            !settings.networkPlaybackSettings.first().offlineMode
+                    }
+                    research.finishSubmission(enrollment,
+                        confirmed = delivery == dev.behradhz.meowzix.domain.telegram.OfficialDelivery.CONFIRMED,
+                        rejected = delivery == dev.behradhz.meowzix.domain.telegram.OfficialDelivery.REJECTED)
+                    status.value = deliveryLabel(delivery, "ZIP sent to @MeowzixBot. Researcher receipt not yet available.")
+                }
                 else -> error("Unknown official action")
             }
         } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
@@ -236,6 +270,7 @@ class UnifiedSettingsViewModel @Inject constructor(
     fun setPlayerAccentSource(source: PlayerAccentSource) = launch { settings.setPlayerAccentSource(source) }
     fun setPlayerSeekBarStyle(style: PlayerSeekBarStyle) = launch { settings.setPlayerSeekBarStyle(style) }
     fun setSpermerModeEnabled(enabled: Boolean) = launch { settings.setSpermerModeEnabled(enabled) }
+    fun setHighlightExplorationInQueue(enabled: Boolean) = launch { settings.setHighlightExplorationInQueue(enabled) }
     fun setDefaultMode(value: PlaybackMode) = launch { settings.setDefaultPlaybackMode(value) }
     fun setDefaultRepeat(value: RepeatMode) = launch { settings.setDefaultRepeatMode(value) }
     fun setResume(value: Boolean) = launch { settings.setResumeOnLaunch(value) }
@@ -249,6 +284,8 @@ class UnifiedSettingsViewModel @Inject constructor(
     fun setCrossfadeSeconds(value: Int) = launch { settings.setCrossfadeDurationSeconds(value) }
     fun setVolumeButtonTrackNavigationEnabled(enabled: Boolean) =
         launch { settings.setVolumeButtonTrackNavigationEnabled(enabled) }
+    fun setSkipPlayedQueueHistory(enabled: Boolean) =
+        launch { settings.setSkipPlayedQueueHistory(enabled) }
     fun setVolumeButtonShortcutMode(mode: VolumeButtonShortcutMode) =
         launch { settings.setVolumeButtonShortcutMode(mode) }
     fun setVolumeButtonDoubleTapWindowMs(windowMs: Int) =
@@ -287,7 +324,10 @@ class UnifiedSettingsViewModel @Inject constructor(
     fun cancelSleepTimer() = setSleepTimerEnabled(false)
     fun setArtistBalancedShuffle(value: Boolean) = launch { settings.setArtistBalancedShuffle(value) }
     fun setArtistShuffleAlpha(value: Float) = launch { settings.setArtistShuffleAlpha(value) }
-    fun setSmart(value: Boolean) = launch { settings.setSmartRecommendationsEnabled(value) }
+    fun setSmart(value: Boolean) = launch {
+        settings.setSmartRecommendationsEnabled(value)
+        if (!value) history.discardActiveTracking()
+    }
     fun setHighlightNewTelegramTracks(value: Boolean) = launch { settings.setHighlightNewTelegramTracks(value) }
     fun setLibrarySelectionDockSlot(slot: Int, action: LibrarySelectionAction) = launch {
         val current = settings.libraryDisplaySettings.first().selection
@@ -304,7 +344,10 @@ class UnifiedSettingsViewModel @Inject constructor(
     fun setExploration(value: Int) = launch { settings.setExplorationPercent(value) }
     fun setAudioAnalysis(value: Boolean) = launch { settings.setAudioAnalysisEnabled(value) }
     fun setDiagnostics(value: Boolean) = launch { settings.setDiagnosticsVisible(value) }
-    fun setHistory(value: Boolean) = launch { settings.setListeningHistoryEnabled(value) }
+    fun setHistory(value: Boolean) = launch {
+        settings.setListeningHistoryEnabled(value)
+        if (!value) history.discardActiveTracking()
+    }
     fun setWifiOnly(value: Boolean) = launch { settings.setWifiOnlyDownloads(value) }
     fun setPrefetch(value: Boolean) = launch { settings.setPrefetchEnabled(value) }
     fun setPrefetchOnMetered(value: Boolean) = launch { settings.setPrefetchOnMetered(value) }
@@ -313,7 +356,7 @@ class UnifiedSettingsViewModel @Inject constructor(
         _storageUsage.value = managedStorage.reconcileAndEnforceBudget()
     }
     fun clearHistory() = launch { history.clear() }
-    fun resetPersonalization() = launch { history.resetPersonalization(); feedback.clearAll() }
+    fun resetPersonalization() = launch { research.withdraw(); history.resetPersonalization(); feedback.clearAll() }
     fun clearRecommendationFeedback() = launch { feedback.clearAll() }
     fun undoRecommendationFeedback(trackId: UUID, action: RecommendationFeedbackAction) =
         launch { feedback.undo(trackId, action) }
@@ -326,7 +369,11 @@ class UnifiedSettingsViewModel @Inject constructor(
 
     suspend fun exportBackup(includeHistory: Boolean): ByteArray = backup.export(BackupOptions(includeHistory))
     suspend fun previewBackup(bytes: ByteArray): BackupPreview = backup.preview(bytes)
-    suspend fun restoreBackup(bytes: ByteArray): BackupRestoreResult = backup.restore(bytes)
+    suspend fun restoreBackup(bytes: ByteArray): BackupRestoreResult {
+        // Do not attribute imported listening events to this device's ongoing study.
+        research.withdraw()
+        return backup.restore(bytes)
+    }
 
     private fun launch(block: suspend () -> Unit) = viewModelScope.launch { block() }
 }

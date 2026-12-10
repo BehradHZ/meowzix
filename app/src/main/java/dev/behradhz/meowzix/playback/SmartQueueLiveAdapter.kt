@@ -102,14 +102,18 @@ class SmartQueueLiveAdapter @Inject constructor(
                 allowedTrackIds = eligible,
                 currentTrackId = current.id,
                 timeBucket = currentTimeBucket(),
-            ).trackIds
+            )
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Throwable) {
             return
         }
 
-        when (progressiveQueue.rerankGeneratedFuture(ranked, captured.revision)) {
+        when (progressiveQueue.rerankGeneratedFuture(
+            ranked.trackIds, captured.revision, researchDecision = ranked.researchDecision,
+            explorationTrackIds = ranked.explorationTrackIds,
+            decisionSnapshots = ranked.decisionSnapshots,
+        )) {
             SmartFutureRevisionResult.APPLIED -> syncMaterializedFuture(connected)
             SmartFutureRevisionResult.NO_CHANGE,
             SmartFutureRevisionResult.STALE,
@@ -129,7 +133,7 @@ class SmartQueueLiveAdapter @Inject constructor(
             .coerceIn(logicalFutureStart, snapshot.tracks.size)
         val desiredFuture = snapshot.tracks
             .subList(logicalFutureStart, logicalFutureEnd)
-            .map { it.toMediaItem(snapshot.playbackMode, snapshot.repeatMode) }
+            .mapIndexed { offset, track -> track.toMediaItem(snapshot.playbackMode, snapshot.repeatMode, snapshot.occurrenceIds[logicalFutureStart + offset]) }
         val playerFutureStart = playerCurrentIndex + 1
 
         if (playerFutureStart < connected.mediaItemCount) {

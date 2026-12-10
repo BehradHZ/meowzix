@@ -35,6 +35,11 @@ val releaseSigningConfigured = listOf(
     releaseKeyPassword,
 ).all(String::isNotBlank)
 
+// Opt-in side-by-side installation for Phase 5 physical-device verification.
+val phase5IsolatedDeviceTest = providers.gradleProperty("MEOWZIX_PHASE5_DEVICE_TEST")
+    .map(String::toBooleanStrict)
+    .orElse(false)
+
 android {
     namespace = "dev.behradhz.meowzix"
     // Build against the standard API 37 SDK required by current AndroidX.
@@ -45,8 +50,8 @@ android {
         applicationId = "dev.behradhz.meowzix"
         minSdk = 26
         targetSdk = 36
-        versionCode = 17
-        versionName = "1.0.3"
+        versionCode = 18
+        versionName = "1.0.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "TELEGRAM_API_ID", telegramApiId.asBuildConfigString())
         buildConfigField("String", "TELEGRAM_API_HASH", telegramApiHash.asBuildConfigString())
@@ -69,6 +74,9 @@ android {
     }
 
     buildTypes {
+        getByName("debug") {
+            if (phase5IsolatedDeviceTest.get()) applicationIdSuffix = ".phase5test"
+        }
         getByName("release") {
             if (releaseSigningConfigured) {
                 signingConfig = signingConfigs.getByName("release")

@@ -10,6 +10,7 @@ import dev.behradhz.meowzix.data.db.*
 import dev.behradhz.meowzix.data.recommendation.DataStoreRecommendationFeedbackRepository
 import dev.behradhz.meowzix.data.recommendation.PersonalizationTrainer
 import dev.behradhz.meowzix.data.recommendation.TrainingDatasetBuilder
+import dev.behradhz.meowzix.data.settings.DataStoreSettingsRepository
 import dev.behradhz.meowzix.domain.playback.SmartQueueAdaptationBus
 import dev.behradhz.meowzix.domain.recommendation.*
 import java.time.Instant
@@ -39,7 +40,7 @@ class TrackMergeIntegrationTest {
             .addCallback(TRACK_SEARCH_DATABASE_CALLBACK)
             .build()
         val bus = SmartQueueAdaptationBus()
-        feedback = DataStoreRecommendationFeedbackRepository(context, bus)
+        feedback = DataStoreRecommendationFeedbackRepository(context, bus, dev.behradhz.meowzix.data.settings.DataStoreSettingsRepository(context))
         feedback.clearAll()
         val extractor = MergeTestExtractor()
         datasetBuilder = TrainingDatasetBuilder(
@@ -55,6 +56,7 @@ class TrackMergeIntegrationTest {
             MergeNoOpModel(),
             object : TrainingScheduler { override fun scheduleTraining(rebuild: Boolean) = Unit },
             bus,
+            DataStoreSettingsRepository(context),
         )
         searchIndexer = EffectiveTrackSearchIndexer(db, db.libraryDao(), db.libraryToolsDao())
         repository = RoomLibraryToolsRepository(

@@ -25,4 +25,18 @@ wait "$instrumentation_pid"
 instrumentation_status=$?
 copy_playlist_previews
 adb logcat -d -v threadtime > app/build/diagnostics/instrumentation-logcat.txt || true
+# Print failure names and messages, not just Gradle's generic report path.
+python3 - <<'PY'
+from pathlib import Path
+import xml.etree.ElementTree as ET
+for report in Path("app/build/outputs/androidTest-results/connected").rglob("TEST-*.xml"):
+    try:
+        root = ET.parse(report).getroot()
+    except ET.ParseError:
+        continue
+    for case in root.iter("testcase"):
+        for problem in list(case.findall("failure")) + list(case.findall("error")):
+            print("FAILED:", case.get("classname"), case.get("name"))
+            print((problem.get("message", "") + "\n" + (problem.text or ""))[:4000])
+PY
 exit "$instrumentation_status"

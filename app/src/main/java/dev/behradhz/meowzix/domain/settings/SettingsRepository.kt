@@ -167,6 +167,7 @@ data class AppearanceSettings(
     val launcherIconSource: LauncherIconColorSource = LauncherIconColorSource.APP_THEME,
     val spermerModeEnabled: Boolean = false,
     val widgetTheme: WidgetThemeMode = WidgetThemeMode.APP,
+    val highlightExplorationInQueue: Boolean = false,
 )
 
 /** Remembers the user's last Sleep Timer mode independently from the running timer. */
@@ -197,6 +198,7 @@ data class PlaybackPreferenceSettings(
     val sleepTimerLastMode: SleepTimerPresetMode = SleepTimerPresetMode.DURATION,
     val sleepTimerLastMinutes: Int = 30,
     val volumeButtonTrackNavigationEnabled: Boolean = false,
+    val skipPlayedQueueHistory: Boolean = false,
     val volumeButtonShortcutMode: VolumeButtonShortcutMode = VolumeButtonShortcutMode.HOLD,
     val volumeButtonDoubleTapWindowMs: Int = DEFAULT_VOLUME_DOUBLE_TAP_WINDOW_MS,
 )
@@ -251,6 +253,7 @@ interface SettingsRepository {
     suspend fun setPlayerSeekBarStyle(style: PlayerSeekBarStyle)
     suspend fun setLauncherIconSource(source: LauncherIconColorSource) {}
     suspend fun setSpermerModeEnabled(enabled: Boolean) {}
+    suspend fun setHighlightExplorationInQueue(enabled: Boolean) {}
     suspend fun setArtistBalancedShuffle(enabled: Boolean) {}
     suspend fun setArtistShuffleAlpha(alpha: Float) {}
     suspend fun recordShuffleExposure(trackId: UUID) {}
@@ -259,6 +262,7 @@ interface SettingsRepository {
     suspend fun setResumeOnLaunch(enabled: Boolean)
     suspend fun setResumeAfterExternalAudio(enabled: Boolean)
     suspend fun setVolumeButtonTrackNavigationEnabled(enabled: Boolean)
+    suspend fun setSkipPlayedQueueHistory(enabled: Boolean) {}
     suspend fun setVolumeButtonShortcutMode(mode: VolumeButtonShortcutMode) {}
     suspend fun setVolumeButtonDoubleTapWindowMs(windowMs: Int) {}
     suspend fun setPauseOnMicrophoneRecording(enabled: Boolean) {}

@@ -36,6 +36,7 @@ data class PlaybackState(
     val userInterruptedPrevious: Boolean = false,
     /** Stable MediaItem queue identity; distinct from the listening/playback instance. */
     val queueOccurrenceId: UUID? = null,
+    val researchOccurrence: dev.behradhz.meowzix.domain.recommendation.ResearchOccurrence? = null,
 )
 
 /** Position captured when Forward is requested, tied to one playback occurrence. */

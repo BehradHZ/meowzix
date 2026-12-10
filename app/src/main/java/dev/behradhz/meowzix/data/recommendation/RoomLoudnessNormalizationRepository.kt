@@ -21,10 +21,11 @@ class RoomLoudnessNormalizationRepository @Inject constructor(
     private val loudnessDao: LoudnessAnalysisDao,
     private val audioFeatureDao: AudioFeatureDao,
     private val extractor: AudioFeatureExtractor,
-    private val extractionCoordinator: AudioFeatureExtractionCoordinator,
+    @Suppress("unused") private val extractionCoordinator: AudioFeatureExtractionCoordinator,
 ) : LoudnessNormalizationRepository {
     override suspend fun fallbackAnalysis(trackId: UUID): LoudnessAnalysis {
-        extractionCoordinator.extractIfNeeded(trackId)
+        // Only actual playback schedules acoustic extraction. The gain path reads
+        // cached analysis and never adds another worker to the active playback window.
         val existing = loudnessDao.latest(trackId.toString(), ANALYSIS_VERSION)
         val feature = audioFeatureDao.compatibleVector(
             trackId.toString(),

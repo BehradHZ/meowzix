@@ -40,7 +40,7 @@ class RoomLocalBackupRepositoryTest {
     fun setUp() = runTest {
         db = Room.inMemoryDatabaseBuilder(context, MeowzixDatabase::class.java).build()
         val bus = SmartQueueAdaptationBus()
-        feedback = DataStoreRecommendationFeedbackRepository(context, bus)
+        feedback = DataStoreRecommendationFeedbackRepository(context, bus, dev.behradhz.meowzix.data.settings.DataStoreSettingsRepository(context))
         feedback.clearAll()
         val extractor = BackupTestExtractor()
         scheduler = RecordingBackupTrainingScheduler()
@@ -56,6 +56,7 @@ class RoomLocalBackupRepositoryTest {
             BackupNoOpModel(),
             scheduler,
             bus,
+            DataStoreSettingsRepository(context),
         )
         repository = RoomLocalBackupRepository(
             database = db,
@@ -118,6 +119,8 @@ class RoomLocalBackupRepositoryTest {
                 completionRatio = 0.0,
                 initiatedBy = "USER",
                 playbackMode = "ORDERED",
+                outputClass = "WIRED",
+                offlineOnly = true,
             ),
         )
 
@@ -153,7 +156,9 @@ class RoomLocalBackupRepositoryTest {
         assertEquals(1, db.lyricsDao().allVersions().size)
         assertEquals("Edited", db.libraryToolsDao().metadataOverride(trackId.toString())!!.title)
         assertEquals(1, db.libraryToolsDao().allRulePlaylists().size)
-        assertEquals(1, db.historyDao().allEventsChronological().size)
+        val restoredHistory = db.historyDao().allEventsChronological().single()
+        assertEquals("WIRED", restoredHistory.outputClass)
+        assertEquals(true, restoredHistory.offlineOnly)
         assertEquals(1, feedback.snapshot(Instant.now()).size)
         assertTrue(scheduler.rebuildRequested)
     }

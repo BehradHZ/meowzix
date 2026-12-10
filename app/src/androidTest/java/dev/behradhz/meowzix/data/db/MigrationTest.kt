@@ -366,8 +366,56 @@ class MigrationTest {
         database.close()
     }
 
+
     @Test
-    fun migrateTwentyOneToTwentyTwoRetainsQueuedSendsWithoutTimestamp() {
+    fun migrateSixteenToTwentyTwoPreservesListeningHistoryAndLeavesUnknownRouteNull() {
+        // The latest committed historical fixture is v16. Use only production migrations
+        // instead of fabricating an uncommitted v21 schema fixture.
+        val db = helper.createDatabase(TEST_DATABASE_16_22, 16)
+        db.execSQL(
+            "INSERT INTO tracks(id, title, normalizedTitle, durationMs, favorite, hidden, createdAtEpochMs, updatedAtEpochMs) " +
+                "VALUES ('context-track', 'Track', 'track', 180000, 0, 0, 1, 1)"
+        )
+        db.execSQL(
+            "INSERT INTO listening_sessions(id, startedAtEpochMs, initialMode) " +
+                "VALUES ('session-context', 1000, 'ORDERED')"
+        )
+        db.execSQL(
+            "INSERT INTO listening_events(id, playbackInstanceId, trackId, sessionId, type, occurredAtEpochMs, " +
+                "localHour, dayOfWeek, timeBucket, isWeekend, initiatedBy, playbackMode) " +
+                "VALUES ('context-event', 'playback-context', 'context-track', 'session-context', " +
+                "'PLAY_STARTED', 1100, 9, 1, 'MORNING', 0, 'USER', 'ORDERED')"
+        )
+        db.close()
+
+        val migrated = helper.runMigrationsAndValidate(
+            TEST_DATABASE_16_22, 23, true,
+            MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19,
+            MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23,
+        )
+        migrated.query(
+            "SELECT type, outputClass, offlineOnly FROM listening_events WHERE id = 'context-event'"
+        ).use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("PLAY_STARTED", cursor.getString(0))
+            assertTrue(cursor.isNull(1))
+            assertTrue(cursor.isNull(2))
+        }
+        migrated.execSQL(
+            "UPDATE listening_events SET outputClass = 'BLUETOOTH', offlineOnly = 1 WHERE id = 'context-event'"
+        )
+        migrated.query(
+            "SELECT outputClass, offlineOnly FROM listening_events WHERE id = 'context-event'"
+        ).use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("BLUETOOTH", cursor.getString(0))
+            assertEquals(1, cursor.getInt(1))
+        }
+        migrated.close()
+    }
+
+    @Test
+    fun migrateTwentyOneToTwentyThreeRetainsQueuedSendsWithoutTimestamp() {
         val database = helper.createDatabase("migration-test-21-22", 16)
         MIGRATION_16_17.migrate(database)
         MIGRATION_17_18.migrate(database)
@@ -383,6 +431,8 @@ class MigrationTest {
         )
         MIGRATION_21_22.migrate(database)
         database.version = 22
+        MIGRATION_22_23.migrate(database)
+        database.version = 23
         database.query("SELECT state, activeDedupeKey, timestampSeconds FROM telegram_send_jobs WHERE id = 'job'").use {
             assertTrue(it.moveToFirst())
             assertEquals("QUEUED", it.getString(0))
@@ -390,6 +440,26 @@ class MigrationTest {
             assertTrue(it.isNull(2))
         }
         database.close()
+    }
+
+    @Test
+    fun migrateTwentyThreeToTwentyFourPreservesLegacyAudioAndInitializesRevisionState() {
+        val name = "migration-test-acoustic-v24"
+        helper.createDatabase(name, 23).use { db ->
+            db.execSQL("INSERT INTO tracks(id,title,normalizedTitle,durationMs,favorite,hidden,createdAtEpochMs,updatedAtEpochMs) " +
+                "VALUES ('track','Track','track',10000,0,0,1,1)")
+            db.execSQL("INSERT INTO audio_feature_vectors(id,trackId,sourceIdUsed,extractorName,extractorVersion," +
+                "schemaVersion,vectorFormat,vectorBlob,generatedAtEpochMs) " +
+                "VALUES ('legacy','track','source','android-pcm-summary','old',5,'FLOAT64_LE',X'0000000000000000',2)")
+        }
+        helper.runMigrationsAndValidate(name, 24, true, MIGRATION_23_24).use { db ->
+            db.query("SELECT schemaVersion, length(vectorBlob), sourceRevision, retryAtEpochMs FROM audio_feature_vectors").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(5, it.getInt(0))
+                assertEquals(8, it.getInt(1))
+                assertTrue(it.isNull(2) && it.isNull(3))
+            }
+        }
     }
 
     private companion object {
@@ -408,5 +478,6 @@ class MigrationTest {
         const val TEST_DATABASE_16_17 = "migration-test-16-17"
         const val TEST_DATABASE_17_18 = "migration-test-17-18"
         const val TEST_DATABASE_20_21 = "migration-test-20-21"
+        const val TEST_DATABASE_16_22 = "migration-test-16-22"
     }
 }

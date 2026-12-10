@@ -287,7 +287,6 @@ class LibraryQueryRepository @Inject constructor(
         val tokens = normalized.split(' ').filter(String::isNotBlank)
         if (tokens.isEmpty()) return emptyList()
         val safeLimit = limit.coerceIn(1, 100)
-        // Insert/update triggers can retain the original album casing, unlike indexer refreshes.
         val tokenClause = tokens.joinToString(" AND ") {
             """
             (

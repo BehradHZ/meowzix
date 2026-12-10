@@ -8,7 +8,8 @@ import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dev.behradhz.meowzix.domain.recommendation.TrainingScheduler
-import java.util.UUID
+import dev.behradhz.meowzix.domain.settings.SettingsRepository
+import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -26,23 +27,21 @@ class RecommendationWorkScheduler @Inject constructor(
         WorkManager.getInstance(context).enqueueUniqueWork("personalization-training", ExistingWorkPolicy.APPEND_OR_REPLACE, request)
     }
 
-    // Acoustic extraction is intentionally paused until recommendation work resumes.
-    @Suppress("UNUSED_PARAMETER")
-    fun scheduleAudio(trackIds: Collection<UUID>, bulk: Boolean = false) = Unit
-
 }
 
 class PersonalizationTrainingWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = try {
-        EntryPointAccessors.fromApplication(applicationContext, RecommendationWorkerEntryPoint::class.java)
-            .trainer().trainPending(inputData.getBoolean("rebuild", false))
+        val services = EntryPointAccessors.fromApplication(applicationContext, RecommendationWorkerEntryPoint::class.java)
+        if (!services.settings().recommendationPreferenceSettings.first().smartRecommendationsEnabled ||
+            !services.settings().networkPlaybackSettings.first().listeningHistoryEnabled) return Result.success()
+        services.trainer().trainPending(inputData.getBoolean("rebuild", false))
         Result.success()
     } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) {
         if (runAttemptCount < 3) Result.retry() else Result.failure()
     }
 }
 
-// Previously queued audio tasks now finish without reading or decoding audio files.
+// WorkManager may restore a pre-v24 request. Retire it without decoding background audio.
 class AudioFeatureExtractionWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = Result.success()
 }
@@ -51,4 +50,5 @@ class AudioFeatureExtractionWorker(context: Context, params: WorkerParameters) :
 @InstallIn(SingletonComponent::class)
 interface RecommendationWorkerEntryPoint {
     fun trainer(): PersonalizationTrainer
+    fun settings(): SettingsRepository
 }

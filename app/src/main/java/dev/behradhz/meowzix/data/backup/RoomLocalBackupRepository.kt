@@ -118,7 +118,7 @@ class RoomLocalBackupRepository @Inject constructor(
         records += settingsRecords()
         if (options.includeHistory) {
             historyDao.allEventsChronological().forEach { event ->
-                refs[event.trackId]?.let { ref -> records += BackupRecord(TYPE_HISTORY, event.fields() + ref.fields()) }
+                refs[event.trackId]?.let { ref -> records += BackupRecord(TYPE_HISTORY, event.fields() + ref.fields() + listOf(event.outputClass, event.offlineOnly?.toString())) }
             }
         }
         return BackupFormat.encode(backupId, createdAt, options.includeHistory, records)
@@ -369,6 +369,9 @@ class RoomLocalBackupRepository @Inject constructor(
                     timeBucket = f.required(8), isWeekend = f[9].toBooleanSafe(), positionMs = f[10]?.toLongOrNull(),
                     durationMs = f[11]?.toLongOrNull(), completionRatio = f[12]?.toDoubleOrNull(), initiatedBy = f.required(13),
                     playbackMode = f.required(14), eventSequence = 0L, outcomeKey = null,
+                    outputClass = f.getOrNull(HISTORY_FIELD_COUNT + REF_FIELD_COUNT)
+                        ?.takeIf { it in setOf("SPEAKER", "WIRED", "BLUETOOTH") },
+                    offlineOnly = f.getOrNull(HISTORY_FIELD_COUNT + REF_FIELD_COUNT + 1)?.toBooleanStrictOrNull(),
                 ),
             )
         }

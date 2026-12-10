@@ -82,6 +82,7 @@ import androidx.compose.foundation.layout.padding
 import dev.behradhz.meowzix.ui.components.GlassLazyColumn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import dev.behradhz.meowzix.feature.library.PlaylistGlassPanel
@@ -114,6 +115,7 @@ import dev.behradhz.meowzix.domain.backup.BackupPreview
 import dev.behradhz.meowzix.domain.playback.PlaybackMode
 import dev.behradhz.meowzix.domain.playback.RepeatMode
 import dev.behradhz.meowzix.domain.recommendation.RecommendationFeedbackAction
+import dev.behradhz.meowzix.domain.recommendation.ResearchArm
 import dev.behradhz.meowzix.domain.settings.ThemePreference
 import dev.behradhz.meowzix.domain.settings.PlayerAccentSource
 import dev.behradhz.meowzix.domain.settings.PlayerSeekBarStyle
@@ -126,7 +128,6 @@ import dev.behradhz.meowzix.domain.telegram.TelegramAuthStep
 import dev.behradhz.meowzix.domain.telegram.AnnouncementKind
 import dev.behradhz.meowzix.playback.VolumeButtonAccessibilityService
 import dev.behradhz.meowzix.playback.VolumeButtonCalibration
-import dev.behradhz.meowzix.playback.VolumeButtonCalibrationState
 import dev.behradhz.meowzix.ui.components.SleepTimerMenuContent
 import dev.behradhz.meowzix.ui.components.sleepTimerStatusLabel
 import dev.behradhz.meowzix.navigation.dockAwareBottomPadding
@@ -152,8 +153,12 @@ fun UnifiedSettingsScreen(
     val storageUsage by viewModel.storageUsage.collectAsStateWithLifecycle()
     val sleepTimer by viewModel.sleepTimerState.collectAsStateWithLifecycle()
     val hasCurrentTrack by viewModel.hasCurrentTrack.collectAsStateWithLifecycle()
+    val researchEnrollment by viewModel.researchEnrollment.collectAsStateWithLifecycle()
+    val assignedResearchArm by viewModel.assignedResearchArm.collectAsStateWithLifecycle()
+    val researchSubmission by viewModel.researchSubmission.collectAsStateWithLifecycle()
     val communityBusy by viewModel.communityBusy.collectAsStateWithLifecycle()
     val communityStatus by viewModel.communityStatus.collectAsStateWithLifecycle()
+    val researchDeliveryStatus by viewModel.researchDeliveryStatus.collectAsStateWithLifecycle()
     val announcements by viewModel.announcements.collectAsStateWithLifecycle()
     val announcementStatus by viewModel.announcementStatus.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -187,17 +192,48 @@ fun UnifiedSettingsScreen(
     }
     val scope = rememberCoroutineScope()
     var includeHistoryInBackup by remember { mutableStateOf(false) }
-    var communityDialog by remember { mutableStateOf<String?>(null) }
+    var researchDialog by remember { mutableStateOf<String?>(null) }
+    var researchBusy by remember { mutableStateOf(false) }
     var pendingRestore by remember { mutableStateOf<Pair<ByteArray, BackupPreview>?>(null) }
     var selectedCategory by rememberSaveable { mutableStateOf<SettingsCategory?>(null) }
+    var activeFeedbackExpanded by rememberSaveable { mutableStateOf(false) }
     var pendingIconSource by remember { mutableStateOf<LauncherIconColorSource?>(null) }
     var versionTaps by rememberSaveable { mutableIntStateOf(0) }
     BackHandler(enabled = selectedCategory != null) { selectedCategory = null }
     val telegramConnected = telegramAuth.step is TelegramAuthStep.Ready
 
+    LaunchedEffect(selectedCategory, state.appearance.spermerModeEnabled) {
+        if (selectedCategory == SettingsCategory.SPERMER && !state.appearance.spermerModeEnabled) {
+            selectedCategory = null
+        }
+        if (selectedCategory == SettingsCategory.DISCOVERY && state.appearance.spermerModeEnabled)
+            viewModel.prepareResearchAssignment()
+        else if (researchDialog == "send")
+            researchDialog = null
+    }
+
     LaunchedEffect(selectedCategory, telegramConnected, state.network.offlineMode) {
         if (selectedCategory == SettingsCategory.INFORMATION && telegramConnected &&
             !state.network.offlineMode && BuildConfig.ANNOUNCEMENT_CHANNEL.isNotBlank()) viewModel.refreshAnnouncements()
+    }
+
+    val researchExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        if (uri != null) scope.launch {
+            researchBusy = true
+            try {
+                val bytes = viewModel.exportResearch()
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
+                        ?: error("Unable to open research destination")
+                }
+                Toast.makeText(context, "Research ZIP saved locally.", Toast.LENGTH_SHORT).show()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                Toast.makeText(context, "Research export failed.", Toast.LENGTH_LONG).show()
+            } finally { researchBusy = false }
+        }
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -278,7 +314,7 @@ fun UnifiedSettingsScreen(
         ) {
             if (page == null) {
                 item(key = "categories") {
-                    SettingsCategoryIndex(hazeState) { category ->
+                    SettingsCategoryIndex(hazeState, spermerModeEnabled = state.appearance.spermerModeEnabled) { category ->
                         when (category) {
                             SettingsCategory.TELEGRAM -> onOpenTelegram()
                             SettingsCategory.DOWNLOADS -> onOpenDownloads()
@@ -318,6 +354,21 @@ fun UnifiedSettingsScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+            if (page == SettingsCategory.SPERMER && state.appearance.spermerModeEnabled) {
+                item(key = "spermer-options") {
+                    SettingsGlassSection(hazeState, "Spermer Mode", "", Icons.Rounded.BugReport, showHeading = false) {
+                        SettingsToggleRow(
+                            "Highlight exploration in queue",
+                            "Tint Smart Shuffle songs selected through exploration.",
+                            Icons.Rounded.Explore,
+                            state.appearance.highlightExplorationInQueue,
+                            viewModel::setHighlightExplorationInQueue,
+                            showSubtitle = true,
+                            subtitleMaxLines = 2,
+                        )
+                    }
                 }
             }
             if (page == SettingsCategory.APPEARANCE) {
@@ -423,6 +474,7 @@ fun UnifiedSettingsScreen(
                         SettingsPlaybackModeSelector(
                             selected = state.playback.defaultMode,
                             onSelect = viewModel::setDefaultMode,
+                            smartEnabled = state.recommendations.smartRecommendationsEnabled,
                         )
                         SettingsRowDivider()
                         SettingsToggleRow(
@@ -468,6 +520,16 @@ fun UnifiedSettingsScreen(
                             state.playback.resumeAfterExternalAudio,
                             viewModel::setResumeAfterExternalAudio,
                             showSubtitle = true,
+                        )
+                        SettingsRowDivider()
+                        SettingsToggleRow(
+                            "Skip played Queue tracks on Previous",
+                            "Once a manually queued song has played and you move on, skip it when going back. Listening history is kept.",
+                            Icons.Rounded.History,
+                            state.playback.skipPlayedQueueHistory,
+                            viewModel::setSkipPlayedQueueHistory,
+                            showSubtitle = true,
+                            subtitleMaxLines = 4,
                         )
                         SettingsRowDivider()
                         SettingsVolumeButtonShortcuts(
@@ -650,7 +712,7 @@ fun UnifiedSettingsScreen(
                         SettingsRowDivider()
                         SettingsToggleRow(
                             "Smart recommendations",
-                            "Personalize music suggestions from your listening habits. Your data stays on this device.",
+                            "When off, new listening events, feedback and local audio analysis stop. Existing data stays until you clear it.",
                             Icons.Rounded.AutoAwesome,
                             state.recommendations.smartRecommendationsEnabled,
                             viewModel::setSmart,
@@ -681,6 +743,7 @@ fun UnifiedSettingsScreen(
                             Icons.Rounded.AutoAwesome,
                             state.recommendations.audioAnalysisEnabled,
                             viewModel::setAudioAnalysis,
+                            enabled = state.recommendations.smartRecommendationsEnabled,
                             showSubtitle = true,
                             subtitleMaxLines = 3,
                         )
@@ -694,17 +757,45 @@ fun UnifiedSettingsScreen(
                             showSubtitle = true,
                             subtitleMaxLines = 3,
                         )
-                        feedbackRows.forEach { row ->
-                            SettingsRowDivider()
-                            SettingsActionRow(
-                                row.title,
-                                "Remove your '${feedbackActionLabel(row.action)}' feedback for this song.",
-                                Icons.AutoMirrored.Rounded.Undo,
-                                "Undo",
-                                { viewModel.undoRecommendationFeedback(row.trackId, row.action) },
-                                showSubtitle = true,
-                                subtitleMaxLines = 3,
-                            )
+                        SettingsRowDivider()
+                        SettingsActionRow(
+                            "Active feedback",
+                            if (feedbackRows.isEmpty()) "No active recommendation preferences"
+                            else "${feedbackRows.size} active preference${if (feedbackRows.size == 1) "" else "s"}",
+                            Icons.Rounded.ThumbUp,
+                            if (activeFeedbackExpanded) "Hide" else "Manage",
+                            { activeFeedbackExpanded = !activeFeedbackExpanded },
+                            showSubtitle = true,
+                            subtitleMaxLines = 3,
+                        )
+                        AnimatedVisibility(
+                            visible = activeFeedbackExpanded,
+                            enter = expandVertically(tween(if (state.appearance.reduceMotion) 0 else 240)) + fadeIn(),
+                            exit = shrinkVertically(tween(if (state.appearance.reduceMotion) 0 else 180)) + fadeOut(),
+                        ) {
+                            Column {
+                                if (feedbackRows.isEmpty()) {
+                                    Text(
+                                        "No active feedback yet. Open 'Why this song?' on a recommendation to add a preference.",
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                } else {
+                                    feedbackRows.forEach { row ->
+                                        SettingsRowDivider()
+                                        SettingsActionRow(
+                                            row.title,
+                                            "${feedbackActionLabel(row.action)} · Tap Undo to remove this preference.",
+                                            Icons.AutoMirrored.Rounded.Undo,
+                                            "Undo",
+                                            { viewModel.undoRecommendationFeedback(row.trackId, row.action) },
+                                            showSubtitle = true,
+                                            subtitleMaxLines = 2,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -723,13 +814,85 @@ fun UnifiedSettingsScreen(
                     }
             }
             if (page == SettingsCategory.DATA) {
+                item(key = "research-privacy") {
+                    SettingsGlassSection(hazeState, "Research participation", "Optional music recommendation study", Icons.Rounded.Shield) {
+                        val enrolled = researchEnrollment != null
+                        SettingsActionRow(
+                            if (enrolled) "Leave research study" else "Join research study",
+                            if (enrolled) "Revoke consent and remove local research identity and logs."
+                            else "Explicit opt-in. Nothing is sent automatically.",
+                            Icons.Rounded.Shield, if (enrolled) "Leave" else "Join",
+                            { researchDialog = if (enrolled) "leave" else "join" },
+                            enabled = !researchBusy && !communityBusy && (enrolled ||
+                                (state.recommendations.smartRecommendationsEnabled && state.network.listeningHistoryEnabled)),
+                            showSubtitle = true, subtitleMaxLines = 4,
+                        )
+                        if (enrolled) {
+                            SettingsRowDivider()
+                            SettingsActionRow("Export research ZIP", "Save a pseudonymized file without Telegram or network access.",
+                                Icons.Rounded.Backup, "Export", { researchDialog = "export" },
+                                enabled = !researchBusy && !communityBusy, showSubtitle = true, subtitleMaxLines = 4)
+                            Text(if (state.recommendations.smartRecommendationsEnabled && state.network.listeningHistoryEnabled)
+                                "Research collection is enabled." else "Research collection is paused by your privacy settings.",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+            if (page == SettingsCategory.DISCOVERY && state.appearance.spermerModeEnabled) {
+                item(key = "research-study") {
+                    SettingsGlassSection(hazeState, "Recommendation", "", Icons.Rounded.AutoAwesome) {
+                        val assigned = assignedResearchArm
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            RadioButton(selected = assigned == ResearchArm.RANKER, onClick = null)
+                            Text("Ranked", modifier = Modifier.weight(1f))
+                            RadioButton(selected = assigned == ResearchArm.GENERATIVE, onClick = null)
+                            Text("Generative", modifier = Modifier.weight(1f))
+                        }
+                        if (assigned == ResearchArm.GENERATIVE) {
+                            Text("Assigned group; Ranked is used while Generative is unavailable.",
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        Button(
+                            onClick = { researchDialog = if (researchEnrollment == null) "join" else "send" },
+                            enabled = assigned != null && !researchBusy && !communityBusy &&
+                                researchSubmission == null && state.recommendations.smartRecommendationsEnabled &&
+                                state.network.listeningHistoryEnabled &&
+                                (researchEnrollment == null || (telegramConnected && !state.network.offlineMode)),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+                                .testTag("research-share-data"),
+                        ) { Text(if (researchSubmission == "confirmed") "Data shared" else "Share data") }
+                        Text("Starts @MeowzixBot and sends your research ZIP for upload.",
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.bodySmall)
+                        if (researchEnrollment == null) {
+                            Text("Consent is required before research collection starts.",
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        val status = when {
+                            communityBusy && researchDeliveryStatus.isNotBlank() -> researchDeliveryStatus
+                            researchSubmission == "confirmed" -> "ZIP sent to Telegram. Bot upload not independently confirmed."
+                            researchSubmission == "pending" -> "Delivery uncertain. Check the bot chat before contacting support."
+                            else -> researchDeliveryStatus
+                        }
+                        if (status.isNotBlank()) Text(status, modifier = Modifier.padding(12.dp),
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            if (page == SettingsCategory.DATA) {
                 item(key = "backup") {
                         SettingsGlassSection(hazeState, "Personal backup & restore", "Move your settings and library preferences to another device", Icons.Rounded.Backup) {
-                            Text("Personal .mzx backup only. Includes playlists, favorites, lyrics and supported preferences. Reimport your music sources on the new device. Audio files, Telegram login and learned weights are not included.",
+                            Text("Personal .mzx backup only. Includes playlists, favorites, lyrics and supported preferences. Reimport your music sources on the new device. Audio files, Telegram login, learned weights and research identity are not included.",
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 style = MaterialTheme.typography.bodySmall)
                             SettingsRowDivider()
-                            SettingsToggleRow("Include listening history", "Off by default; includes private listening data for your own restore",
+                            SettingsToggleRow("Include listening history", "Off by default; includes private listening data for your own restore, not research sharing",
                                 Icons.Rounded.History, includeHistoryInBackup, { includeHistoryInBackup = it })
                             SettingsRowDivider()
                             Row(
@@ -771,12 +934,12 @@ fun UnifiedSettingsScreen(
                     SettingsGlassSection(hazeState, "Meowzix Community",
                         "Connect using your signed-in Telegram account", Icons.Rounded.CloudDone) {
                         SettingsActionRow("Start official bot", "@MeowzixBot",
-                            Icons.Rounded.CloudDone, "Start", { communityDialog = "start" },
+                            Icons.Rounded.CloudDone, "Start", { researchDialog = "start" },
                             enabled = telegramConnected && !state.network.offlineMode && !communityBusy,
                             showSubtitle = true)
                         SettingsRowDivider()
                         SettingsActionRow("Join official channel", "@meowzix_player",
-                            Icons.Rounded.CloudDone, "Join", { communityDialog = "channel" },
+                            Icons.Rounded.CloudDone, "Join", { researchDialog = "channel" },
                             enabled = telegramConnected && !state.network.offlineMode && !communityBusy,
                             showSubtitle = true)
                         if (!telegramConnected || state.network.offlineMode || communityStatus.isNotBlank()) {
@@ -954,20 +1117,49 @@ fun UnifiedSettingsScreen(
         )
     }
 
-    communityDialog?.let { action ->
-        val startBot = action == "start"
+    researchDialog?.let { action ->
         AlertDialog(
-            onDismissRequest = { communityDialog = null },
-            title = { Text(if (startBot) "Start @MeowzixBot?" else "Join the official channel?") },
-            text = { Text(if (startBot) "Send a start message to the official Meowzix bot using your Telegram account."
-                else "Join @meowzix_player using your Telegram account.") },
+            onDismissRequest = { researchDialog = null },
+            title = { Text(when (action) {
+                "join" -> "Participate in recommendation research?"
+                "leave" -> "Leave the research study?"
+                "export" -> "Export research ZIP?"
+                "start" -> "Start @MeowzixBot?"
+                "channel" -> "Join the official channel?"
+                else -> "Share research data?"
+            }) },
+            text = {
+                Text(when (action) {
+                    "join" -> "Your recommendation group is randomly assigned and cannot be changed. With your consent, listening events, pseudonymized library metadata, context and recommendation decisions are recorded locally from now on. Nothing is sent automatically. Return to Share data after listening. You can pause collection by disabling listening history or Smart recommendations. Leave the study or export a local ZIP in Settings > Data."
+                    "leave" -> "Your research identity and local decision log will be removed. Personal listening history stays on this device unless you delete it separately. Files already shared cannot be recalled."
+                    "export" -> "The ZIP contains post-consent behavior, pseudonymized catalog and recommendation outputs, including confirmed Smart Queue playback links. Listening patterns may identify you. You choose the destination and whether to share it. No audio or personal backup is included."
+                    "start" -> "Send a start message to the official Meowzix bot using your Telegram account. This does not enroll you or send your dataset."
+                    "channel" -> "Join @meowzix_player using your Telegram account."
+                    else -> "Start @MeowzixBot and send the research ZIP containing post-consent listening behavior, pseudonymized catalog, context, rewards, decisions and metrics. Your Telegram identity is visible to the bot operator. The data is not anonymous and sent copies cannot be recalled. No audio or personal backup is sent."
+                })
+            },
             confirmButton = {
                 TextButton(onClick = {
-                    communityDialog = null
-                    viewModel.performOfficialAction(action)
-                }) { Text(if (startBot) "Start bot" else "Join channel") }
+                    researchDialog = null
+                    if (action == "export") researchExportLauncher.launch("meowzix-research.zip")
+                    else if (action == "join" || action == "leave") scope.launch {
+                        researchBusy = true
+                        try { if (action == "join") viewModel.enrollResearch() else viewModel.withdrawResearch() }
+                        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (_: Exception) {
+                            Toast.makeText(context, "Unable to change research participation.", Toast.LENGTH_LONG).show()
+                        } finally { researchBusy = false }
+                    } else viewModel.performOfficialAction(action)
+                }) { Text(when (action) {
+                    "join" -> "I consent"
+                    "leave" -> "Leave"
+                    "export" -> "Choose destination"
+                    "start" -> "Start bot"
+                    "channel" -> "Join channel"
+                    else -> "Share data"
+                }) }
             },
-            dismissButton = { TextButton(onClick = { communityDialog = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { researchDialog = null }) { Text("Cancel") } },
         )
     }
 
@@ -1001,7 +1193,7 @@ fun UnifiedSettingsScreen(
                     Text("${preview.unresolvedTrackReferences} track references cannot currently be matched")
                     if (preview.conflicts > 0) Text("${preview.conflicts} existing records have detectable conflicts; restore uses merge/non-destructive semantics.")
                     Text(if (preview.includeHistory) "Listening history is included" else "Listening history is not included")
-                    Text("Restore merges state; it does not replace your library or Telegram login.")
+                    Text("Restore merges state; it does not replace your library or Telegram login. An active research enrollment will end to avoid mixing imported history with study data.")
                 }
             },
             confirmButton = {

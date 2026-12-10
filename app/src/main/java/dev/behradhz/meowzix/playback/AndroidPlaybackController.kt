@@ -39,6 +39,8 @@ import dev.behradhz.meowzix.domain.playback.buildLibraryPlaybackQueue
 import dev.behradhz.meowzix.domain.playback.QueueState
 import dev.behradhz.meowzix.domain.playback.RepeatMode
 import dev.behradhz.meowzix.domain.recommendation.RecommendationEngine
+import dev.behradhz.meowzix.domain.recommendation.RecommendationDecisionSnapshot
+import dev.behradhz.meowzix.domain.recommendation.ResearchDecisionReference
 import dev.behradhz.meowzix.domain.settings.SettingsRepository
 import java.time.Instant
 import java.time.ZoneId
@@ -122,12 +124,33 @@ class AndroidPlaybackController @Inject constructor(
     }
 
     init {
+        // An already-running Smart queue must stop using personalization as soon as the
+        // user disables it, including when the change comes from another settings screen.
+        scope.launch {
+            settings.recommendationPreferenceSettings.collect { policy ->
+                if (!policy.smartRecommendationsEnabled) progressiveQueue.clearResearchAttribution()
+                if (!policy.smartRecommendationsEnabled &&
+                    (_state.value.playbackMode == PlaybackMode.SMART_SHUFFLE ||
+                        _queueState.value.playbackMode == PlaybackMode.SMART_SHUFFLE)
+                ) setPlaybackMode(PlaybackMode.ORDERED)
+            }
+        }
+        scope.launch {
+            settings.networkPlaybackSettings.collect { policy ->
+                if (!policy.listeningHistoryEnabled) progressiveQueue.clearResearchAttribution()
+            }
+        }
         scope.launch {
             runCatching { controllerFuture.await() }
                 .onSuccess { connected ->
                     controller = connected
                     connected.addListener(listener)
                     updateState(connected)
+                    scope.launch {
+                        if (!settings.recommendationPreferenceSettings.first().smartRecommendationsEnabled &&
+                            _state.value.playbackMode == PlaybackMode.SMART_SHUFFLE
+                        ) setPlaybackMode(PlaybackMode.ORDERED)
+                    }
                 }
                 .onFailure { error ->
                     _state.value = PlaybackState(
@@ -456,6 +479,9 @@ class AndroidPlaybackController @Inject constructor(
     ) {
         libraryStartupJob?.cancel()
         libraryStartupJob = scope.launch {
+            val permittedMode = if (mode == PlaybackMode.SMART_SHUFFLE &&
+                !settings.recommendationPreferenceSettings.first().smartRecommendationsEnabled
+            ) PlaybackMode.ORDERED else mode
             var selectedOccurrence: UUID? = null
             withConnectedController { connected ->
                 playbackOccurrenceId = UUID.randomUUID()
@@ -463,7 +489,7 @@ class AndroidPlaybackController @Inject constructor(
                 val plan = progressiveQueue.start(
                     orderedTracks = listOf(first),
                     requestedStartIndex = 0,
-                    mode = mode,
+                    mode = permittedMode,
                     repeat = repeat,
                     sourceIds = listOf(first.id),
                 )
@@ -492,9 +518,9 @@ class AndroidPlaybackController @Inject constructor(
                     if (ids.isNotEmpty()) break
                     if (attempt < 3) delay(450L)
                 }
-                val ordered = buildLibraryPlaybackQueue(ids, first.id, mode, fromSearch)
+                val ordered = buildLibraryPlaybackQueue(ids, first.id, permittedMode, fromSearch)
                 if (ordered.size > 1) {
-                    attachFutureToSingleTrack(first.id, ordered, mode, occurrence)
+                    attachFutureToSingleTrack(first.id, ordered, permittedMode, occurrence)
                 }
             }
         }
@@ -517,6 +543,9 @@ class AndroidPlaybackController @Inject constructor(
         prepared: PlayableTrack? = null,
     ) {
         scope.launch {
+            val permittedMode = if (mode == PlaybackMode.SMART_SHUFFLE &&
+                !settings.recommendationPreferenceSettings.first().smartRecommendationsEnabled
+            ) PlaybackMode.ORDERED else mode
             // Every direct Library selection begins a fresh listening session,
             // even when the selected track belongs to the active collection.
             // Next/Previous navigation continues to use the existing committed order.
@@ -525,7 +554,7 @@ class AndroidPlaybackController @Inject constructor(
             // the initial batch before preparing Media3. Keep all IDs for later refills.
             val distinctIds = trackIds.distinct()
             if (distinctIds.isEmpty()) return@launch showError("No playlist tracks are available")
-            if (mode == PlaybackMode.ORDERED) {
+            if (permittedMode == PlaybackMode.ORDERED) {
                 if (startTrackId != null && startTrackId !in distinctIds) {
                     return@launch showError("Selected track is no longer available")
                 }
@@ -549,7 +578,7 @@ class AndroidPlaybackController @Inject constructor(
                     val window = progressiveQueue.start(
                         orderedTracks = initial,
                         requestedStartIndex = 0,
-                        mode = mode,
+                        mode = permittedMode,
                         repeat = RepeatMode.OFF,
                         sourceIds = distinctIds,
                         pendingIds = orderedIds.drop(headIds.size),
@@ -571,7 +600,7 @@ class AndroidPlaybackController @Inject constructor(
             if (startTrackId != null && startTrackId !in distinctIds) {
                 return@launch showError("Selected track is no longer available")
             }
-            val selectedId = startTrackId ?: when (mode) {
+            val selectedId = startTrackId ?: when (permittedMode) {
                 PlaybackMode.PURE_SHUFFLE -> withContext(Dispatchers.Default) {
                     PureShuffleEngine.newCycle(distinctIds).order.first()
                 }
@@ -591,9 +620,9 @@ class AndroidPlaybackController @Inject constructor(
                 val window = progressiveQueue.start(
                     orderedTracks = listOf(first),
                     requestedStartIndex = 0,
-                    mode = mode,
+                    mode = permittedMode,
                     repeat = RepeatMode.OFF,
-                    // A mode switch during async ranking still needs the full candidate pool.
+                    // A permittedMode switch during async ranking still needs the full candidate pool.
                     sourceIds = distinctIds,
                 )
                 connected.setMediaItems(
@@ -606,7 +635,7 @@ class AndroidPlaybackController @Inject constructor(
                 connected.play()
             }
             // This runs in a separate coroutine and must never re-prepare the current item.
-            attachFutureToSingleTrack(selectedId, distinctIds, mode)
+            attachFutureToSingleTrack(selectedId, distinctIds, permittedMode)
         }
     }
 
@@ -643,6 +672,9 @@ class AndroidPlaybackController @Inject constructor(
                 if (requiredOccurrenceId != null && requiredOccurrenceId != expectedOccurrenceId) return@launch
 
                 val remaining = allIds.filterNot { it == expectedTrackId }
+                var researchDecision: ResearchDecisionReference? = null
+                var explorationTrackIds: Set<UUID> = emptySet()
+                var decisionSnapshots: Map<UUID, RecommendationDecisionSnapshot> = emptyMap()
                 val (orderedFuture, shuffleSeed) = runCatching {
                     when (activeMode) {
                         PlaybackMode.ORDERED -> remaining to null
@@ -689,6 +721,9 @@ class AndroidPlaybackController @Inject constructor(
                                 null
                             }
                             if (recommendation == null) remaining to null else {
+                                researchDecision = recommendation.researchDecision
+                                explorationTrackIds = recommendation.explorationTrackIds
+                                decisionSnapshots = recommendation.decisionSnapshots
                                 SmartShuffleFutureOrder.completeLibraryCycle(
                                     remaining, recommendation.trackIds, recommendation.eligibleTrackIds,
                                 ) to null
@@ -731,6 +766,9 @@ class AndroidPlaybackController @Inject constructor(
                         pendingIds = orderedFuture.drop(headIds.size),
                         mode = activeMode,
                         seed = shuffleSeed,
+                        researchDecision = researchDecision,
+                        explorationTrackIds = explorationTrackIds,
+                        decisionSnapshots = decisionSnapshots,
                     )
                     if (accepted) {
                         syncProgressiveFutureInPlace(connected)
@@ -877,6 +915,8 @@ class AndroidPlaybackController @Inject constructor(
         // Latest request wins, including while artist lookup or Smart ranking is suspended.
         modeChangeJob?.cancel()
         modeChangeJob = scope.launch {
+            if (mode == PlaybackMode.SMART_SHUFFLE &&
+                !settings.recommendationPreferenceSettings.first().smartRecommendationsEnabled) return@launch
             val connected = runCatching { controller ?: controllerFuture.await().also { controller = it } }
                 .getOrElse { error ->
                     if (error is kotlinx.coroutines.CancellationException) throw error
@@ -901,6 +941,9 @@ class AndroidPlaybackController @Inject constructor(
             progressiveQueue.updatePlaybackMode(mode)
             updateState(connected)
 
+            var researchDecision: ResearchDecisionReference? = null
+            var explorationTrackIds: Set<UUID> = emptySet()
+            var decisionSnapshots: Map<UUID, RecommendationDecisionSnapshot> = emptyMap()
             val (orderedIds, seed) = try {
                 when (mode) {
                     PlaybackMode.ORDERED -> {
@@ -934,6 +977,9 @@ class AndroidPlaybackController @Inject constructor(
                             currentTrackId = currentTrack.id,
                             timeBucket = currentTimeBucket(),
                         )
+                        researchDecision = smart.researchDecision
+                        explorationTrackIds = smart.explorationTrackIds
+                        decisionSnapshots = smart.decisionSnapshots
                         SmartShuffleFutureOrder.order(
                             futureIds, smart.trackIds, smart.eligibleTrackIds,
                         ) to null
@@ -943,6 +989,9 @@ class AndroidPlaybackController @Inject constructor(
                 throw cancelled
             } catch (_: Exception) {
                 // Recommendation failure must not leave a one-item queue or pause playback.
+                researchDecision = null
+                explorationTrackIds = emptySet()
+                decisionSnapshots = emptyMap()
                 futureIds to null
             }
 
@@ -966,6 +1015,9 @@ class AndroidPlaybackController @Inject constructor(
                     future = resolved,
                     pendingIds = orderedIds.drop(headIds.size),
                     seed = seed,
+                    researchDecision = researchDecision,
+                    explorationTrackIds = explorationTrackIds,
+                    decisionSnapshots = decisionSnapshots,
                 )
             ) {
                 syncProgressiveFutureInPlace(connected)
@@ -1267,7 +1319,10 @@ class AndroidPlaybackController @Inject constructor(
             lastRecordedExposureOccurrence != playbackOccurrenceId
         ) {
             lastRecordedExposureOccurrence = playbackOccurrenceId
-            scope.launch { settings.recordShuffleExposure(trackId) }
+            scope.launch {
+                if (settings.recommendationPreferenceSettings.first().smartRecommendationsEnabled)
+                    settings.recordShuffleExposure(trackId)
+            }
         }
         _state.value = PlaybackState(
             status = when {
@@ -1298,6 +1353,9 @@ class AndroidPlaybackController @Inject constructor(
             errorMessage = errorMessage,
             playbackOccurrenceId = playbackOccurrenceId,
             queueOccurrenceId = mediaItem?.queueOccurrenceId(),
+            researchOccurrence = if (trackId != null && playbackMode == PlaybackMode.SMART_SHUFFLE &&
+                logical != null && mediaItem?.queueOccurrenceId() == logical.occurrenceIds.getOrNull(logical.currentIndex))
+                progressiveQueue.researchOccurrence(mediaItem?.queueOccurrenceId(), trackId) else null,
             seekRevision = seekRevision,
             userSelectedOccurrence = userSelectedOccurrence,
             userInterruptedPrevious = userInterruptedPrevious,
@@ -1314,6 +1372,7 @@ class AndroidPlaybackController @Inject constructor(
                             occurrenceId = logical.occurrenceIds[index],
                             origin = logical.origins[index],
                             groupId = logical.groupIds[index],
+                            selectedForExploration = logical.occurrenceIds[index] in logical.explorationOccurrences,
                         )
                     },
                     groups = logical.groups,

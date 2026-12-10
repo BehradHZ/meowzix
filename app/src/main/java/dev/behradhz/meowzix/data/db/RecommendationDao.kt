@@ -78,6 +78,10 @@ interface RecommendationDao {
     )
     suspend fun discoveryTrackIds(limit: Int): List<String>
 
+    /** Current catalog snapshot; intentionally not a decision-time candidate set. */
+    @Query("SELECT * FROM tracks WHERE hidden = 0 ORDER BY id LIMIT :limit")
+    suspend fun researchCatalog(limit: Int): List<TrackEntity>
+
     @Query("SELECT * FROM tracks WHERE id IN (:trackIds)")
     suspend fun tracksByIds(trackIds: List<String>): List<TrackEntity>
 
