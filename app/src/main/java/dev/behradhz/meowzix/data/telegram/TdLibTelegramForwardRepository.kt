@@ -252,68 +252,37 @@ class TdLibTelegramForwardRepository @Inject constructor(
         }
         val accountId = telegramRepository.musicSourceState.value.accountId
             ?: error("Telegram account information is still loading.")
-        val userId = accountId.toLongOrNull()
-            ?: error("Telegram account information is invalid.")
+        val userId = accountId.toLongOrNull() ?: error("Telegram account information is invalid.")
         val safeLimit = limit.coerceIn(1, 50)
         val term = query.trim()
-        val ids = LinkedHashSet<Long>()
-
+        val selectedIds = telegramRepository.musicSourceState.value.selectedChatIds
         if (term.isEmpty()) {
-            // Render the persisted preview immediately in the UI, but always
-            // reconcile real TDLib metadata rather than returning a photo-less snapshot.
-            // The landing panel never walks Telegram's entire chat history.
-            ids.addAll(client.send(TdApi.GetChats(null, safeLimit)).chatIds.toList())
-            withTimeoutOrNull(400L) {
-                runCatching { client.send(TdApi.CreatePrivateChat(userId, false)) }.getOrNull()
-            }?.let { ids.add(it.id) }
-        } else {
-            // Do the TDLib local index search first. Previous code awaited two
-            // remote lookups before this, even for an ordinary title query.
-            ids.addAll(client.send(TdApi.SearchChats(term, null, safeLimit)).chatIds.toList())
-
-            // Network discovery remains available for chats not in TDLib's local index,
-            // but never stalls every keystroke and never runs for one-letter searches.
-            if (ids.isEmpty() && term.length >= 3) {
-                coroutineScope {
-                    val server = async {
-                        withTimeoutOrNull(1_200L) {
-                            runCatching { client.send(TdApi.SearchChatsOnServer(term, null, safeLimit)) }
-                                .getOrNull()?.chatIds?.toList().orEmpty()
-                        }.orEmpty()
-                    }
-                    val explicitUsername = async {
-                        term.telegramUsernameCandidate()?.let { username ->
-                            withTimeoutOrNull(1_200L) {
-                                runCatching { client.send(TdApi.SearchPublicChat(username)) }.getOrNull()
-                            }
-                        }
-                    }
-                    ids.addAll(server.await())
-                    explicitUsername.await()?.let { ids.add(it.id) }
-                }
-            } else if (term.startsWith("@")) {
-                // Exact username lookup should still be possible when local names match.
-                withTimeoutOrNull(750L) {
-                    runCatching {
-                        client.send(TdApi.SearchPublicChat(term.removePrefix("@")))
-                    }.getOrNull()
-                }?.let { ids.add(it.id) }
+            val ids = boundedChatRead(900L) { client.sendBound(TdApi.GetChats(null, safeLimit)) }
+                ?.chatIds?.toMutableList().orEmpty().toMutableList()
+            boundedChatRead(400L) { client.sendBound(TdApi.CreatePrivateChat(userId, false)) }
+                ?.let { if (it.id !in ids) ids.add(0, it.id) }
+            val rows = withTimeoutOrNull(2_500L) {
+                resolveForwardChats(client, ids.take(safeLimit), userId, selectedIds)
+            }.orEmpty()
+            if (telegramRepository.musicSourceState.value.accountId != accountId || TdLibClientAdapter.activeOrNull() !== client) {
+                throw CancellationException("Telegram session changed")
             }
-            term.toLongOrNull()?.let { numericId ->
-                withTimeoutOrNull(500L) {
-                    runCatching { client.send(TdApi.GetChat(numericId)) }.getOrNull()
-                }?.let { ids.add(it.id) }
+            if (rows.isNotEmpty()) snapshots.saveRecentChats(accountId, rows)
+            return rows.ifEmpty { cachedRecentForwardChats()?.take(safeLimit).orEmpty() }
+        }
+        val result = LinkedHashMap<Long, TelegramChatSummary>()
+        telegramRepository.musicSourceState.value.chats.filter { it.title.contains(term, ignoreCase = true) }
+            .take(safeLimit).forEach { result[it.chatId] = it }
+        val completed = withTimeoutOrNull(5_000L) {
+            discoverTelegramChats(client, term, safeLimit) { raw ->
+                raw.forEach { chat -> result[chat.id] = chat.toForwardSummary(userId, chat.id in selectedIds) }
             }
         }
-        if (term.isEmpty() && ids.isEmpty()) return cachedRecentForwardChats()?.take(safeLimit).orEmpty()
-        val result = resolveForwardChats(
-            client = client,
-            chatIds = ids.take(safeLimit),
-            currentUserId = userId,
-            selectedIds = telegramRepository.musicSourceState.value.selectedChatIds,
-        )
-        if (term.isEmpty() && result.isNotEmpty()) snapshots.saveRecentChats(accountId, result)
-        return result
+        if (telegramRepository.musicSourceState.value.accountId != accountId || TdLibClientAdapter.activeOrNull() !== client) {
+            throw CancellationException("Telegram session changed")
+        }
+        if (result.isEmpty() && completed != true) error("Telegram search incomplete. Check your connection and retry.")
+        return result.values.take(safeLimit)
     }
 
     /** Bounded parallel TDLib metadata reads preserve search/list ordering. */
@@ -327,7 +296,7 @@ class TdLibTelegramForwardRepository @Inject constructor(
         chatIds.map { id ->
             async {
                 slots.withPermit {
-                    runCatching { client.send(TdApi.GetChat(id)) }.getOrNull()
+                    boundedChatRead(600L) { client.sendBound(TdApi.GetChat(id)) }
                         ?.takeUnless { it.isMtprotoProxySponsoredChat() }
                         ?.toForwardSummary(currentUserId, id in selectedIds)
                 }

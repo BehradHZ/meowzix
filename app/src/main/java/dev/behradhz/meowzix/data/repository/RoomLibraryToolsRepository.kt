@@ -3,6 +3,7 @@ package dev.behradhz.meowzix.data.repository
 import androidx.room.withTransaction
 import dev.behradhz.meowzix.core.model.Track
 import dev.behradhz.meowzix.data.db.LibraryDao
+import dev.behradhz.meowzix.data.db.AutomaticDuplicatePair
 import dev.behradhz.meowzix.data.db.LibraryToolsDao
 import dev.behradhz.meowzix.data.db.MeowzixDatabase
 import dev.behradhz.meowzix.data.db.TrackEntity
@@ -25,6 +26,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 @Singleton
 class RoomLibraryToolsRepository @Inject constructor(
@@ -36,6 +39,7 @@ class RoomLibraryToolsRepository @Inject constructor(
     private val searchIndexer: EffectiveTrackSearchIndexer,
     private val clock: LibraryToolsClock,
 ) : LibraryToolsRepository {
+    private val mergeMutex = Mutex()
 
     override fun observeMetadataOverrides(): Flow<Map<UUID, TrackMetadataOverride>> =
         toolsDao.observeMetadataOverrides().map { rows ->
@@ -69,13 +73,7 @@ class RoomLibraryToolsRepository @Inject constructor(
     override suspend fun duplicateCandidates(trackId: UUID): List<DuplicateCandidate> {
         val id = trackId.toString()
         val track = libraryDao.trackById(id) ?: return emptyList()
-        val exactIds = libraryDao.sourcesForTrack(id)
-            .mapNotNull { it.contentHashSha256 }
-            .distinct()
-            .flatMap { libraryDao.matchingTracksByContentHash(it) }
-            .map { it.trackId }
-            .filterNot { it == id }
-            .toSet()
+        val exactIds = toolsDao.exactFileMatchIds(id).toSet()
 
         // Same normalized title and artist, even if recordings have different durations.
         val metadataIds = track.normalizedArtist?.takeIf(String::isNotBlank)?.let { artist ->
@@ -85,7 +83,7 @@ class RoomLibraryToolsRepository @Inject constructor(
         }.orEmpty()
 
         return (exactIds + metadataIds).mapNotNull { candidateId ->
-            libraryDao.trackById(candidateId)?.let { entity ->
+            libraryDao.trackById(candidateId)?.takeUnless { it.hidden }?.let { entity ->
                 DuplicateCandidate(
                     track = entity.toDomain(),
                     evidence = if (candidateId in exactIds) DuplicateEvidence.EXACT_CONTENT else DuplicateEvidence.SAME_TITLE_AND_ARTIST,
@@ -102,54 +100,79 @@ class RoomLibraryToolsRepository @Inject constructor(
         survivorTrackId: UUID,
         mergedTrackId: UUID,
         confirmMetadataOnly: Boolean,
-    ): TrackMergeResult {
-        require(survivorTrackId != mergedTrackId) { "A track cannot be merged into itself" }
-        val survivorId = survivorTrackId.toString()
-        val mergedId = mergedTrackId.toString()
-        val survivor = requireNotNull(libraryDao.trackById(survivorId)) { "Survivor track does not exist" }
-        val merged = requireNotNull(libraryDao.trackById(mergedId)) { "Merged track does not exist" }
-        require(!survivor.hidden && !merged.hidden) { "Only visible canonical tracks can be merged" }
-        val active = toolsDao.activeMergeJournal()
-        require(active.none { row ->
-            row.survivorTrackId in setOf(survivorId, mergedId) || row.mergedTrackId in setOf(survivorId, mergedId)
-        }) { "Nested or repeated merges must be undone before merging again" }
+    ): TrackMergeResult = mergeMutex.withLock {
+        requireNotNull(mergeTracksLocked(survivorTrackId, mergedTrackId, confirmMetadataOnly))
+    }
 
-        val evidence = duplicateCandidates(survivorTrackId).firstOrNull { it.track.id == mergedTrackId }?.evidence
-            ?: duplicateCandidates(mergedTrackId).firstOrNull { it.track.id == survivorTrackId }?.evidence
-            ?: error("Tracks are not a duplicate candidate pair")
-        require(evidence != DuplicateEvidence.SAME_TITLE_AND_ARTIST || confirmMetadataOnly) {
-            "Metadata-only duplicate merges require explicit confirmation"
-        }
+    /** Caller verifies readable hashes; Room rechecks exact identity and safety inside the transaction. */
+    internal suspend fun mergeAutomatically(
+        pair: AutomaticDuplicatePair,
+        playbackIdle: () -> Boolean,
+    ): TrackMergeResult? = mergeMutex.withLock {
+        if (!playbackIdle()) return@withLock null
+        mergeTracksLocked(UUID.fromString(pair.survivorTrackId), UUID.fromString(pair.mergedTrackId),
+            confirmMetadataOnly = false, automatic = pair, playbackIdle = playbackIdle)
+    }
 
-        val playlistDao = database.playlistDao()
-        val lyricsDao = database.lyricsDao()
-        val mergeDao = database.trackMergeDao()
-        val survivorOverride = toolsDao.metadataOverride(survivorId)
-        val mergedOverride = toolsDao.metadataOverride(mergedId)
-        val mergedPlaylistEntries = playlistDao.entriesForTrack(mergedId)
-        val mergedFeedback = feedbackRepository.snapshot().filter { it.trackId == mergedTrackId }
-        val survivorFeedback = feedbackRepository.snapshot().filter { it.trackId == survivorTrackId }
-        val snapshot = TrackMergeSnapshot(
-            survivorFavorite = survivor.favorite,
-            survivorHidden = survivor.hidden,
-            mergedFavorite = merged.favorite,
-            mergedHidden = merged.hidden,
-            survivorAddedToLibrary = survivor.addedToLibrary,
-            mergedAddedToLibrary = merged.addedToLibrary,
-            survivorOverride = survivorOverride,
-            sourceIds = libraryDao.sourcesForTrack(mergedId).map { it.id },
-            playlistEntries = mergedPlaylistEntries.map { entry ->
-                PlaylistSnapshotEntry(entry, playlistDao.entry(entry.playlistId, survivorId) != null)
-            },
-            lyricIds = lyricsDao.versionsForTrack(mergedId).map { it.id },
-            historyEventIds = mergeDao.eventIdsForTrack(mergedId),
-            survivorFeedback = survivorFeedback,
-            mergedFeedback = mergedFeedback,
-        )
-        val now = clock.millis()
-        val journalId = UUID.randomUUID()
+    private data class CommittedTrackMerge(val snapshot: TrackMergeSnapshot, val result: TrackMergeResult)
 
-        database.withTransaction {
+    private suspend fun mergeTracksLocked(
+        survivorTrackId: UUID,
+        mergedTrackId: UUID,
+        confirmMetadataOnly: Boolean,
+        automatic: AutomaticDuplicatePair? = null,
+        playbackIdle: () -> Boolean = { true },
+    ): TrackMergeResult? {
+        val committed = database.withTransaction {
+            if (automatic != null &&
+                (!playbackIdle() || automatic !in toolsDao.automaticDuplicatePairs())) return@withTransaction null
+            require(survivorTrackId != mergedTrackId) { "A track cannot be merged into itself" }
+            val survivorId = survivorTrackId.toString()
+            val mergedId = mergedTrackId.toString()
+            val survivor = requireNotNull(libraryDao.trackById(survivorId)) { "Survivor track does not exist" }
+            val merged = requireNotNull(libraryDao.trackById(mergedId)) { "Merged track does not exist" }
+            require(!survivor.hidden && !merged.hidden) { "Only visible canonical tracks can be merged" }
+            val active = toolsDao.activeMergeJournal()
+            require(active.none { row ->
+                row.survivorTrackId in setOf(survivorId, mergedId) || row.mergedTrackId in setOf(survivorId, mergedId)
+            }) { "Nested or repeated merges must be undone before merging again" }
+
+            val evidence = duplicateCandidates(survivorTrackId).firstOrNull { it.track.id == mergedTrackId }?.evidence
+                ?: duplicateCandidates(mergedTrackId).firstOrNull { it.track.id == survivorTrackId }?.evidence
+                ?: error("Tracks are not a duplicate candidate pair")
+            require(evidence != DuplicateEvidence.SAME_TITLE_AND_ARTIST || confirmMetadataOnly) {
+                "Metadata-only duplicate merges require explicit confirmation"
+            }
+
+            val playlistDao = database.playlistDao()
+            val lyricsDao = database.lyricsDao()
+            val mergeDao = database.trackMergeDao()
+            val survivorOverride = toolsDao.metadataOverride(survivorId)
+            val mergedOverride = toolsDao.metadataOverride(mergedId)
+            val mergedPlaylistEntries = playlistDao.entriesForTrack(mergedId)
+            val mergedFeedback = feedbackRepository.snapshot().filter { it.trackId == mergedTrackId }
+            val survivorFeedback = feedbackRepository.snapshot().filter { it.trackId == survivorTrackId }
+            val snapshot = TrackMergeSnapshot(
+                survivorFavorite = survivor.favorite,
+                survivorHidden = survivor.hidden,
+                mergedFavorite = merged.favorite,
+                mergedHidden = merged.hidden,
+                survivorAddedToLibrary = survivor.addedToLibrary,
+                mergedAddedToLibrary = merged.addedToLibrary,
+                survivorOverride = survivorOverride,
+                sourceIds = libraryDao.sourcesForTrack(mergedId).map { it.id },
+                playlistEntries = mergedPlaylistEntries.map { entry ->
+                    PlaylistSnapshotEntry(entry, playlistDao.entry(entry.playlistId, survivorId) != null)
+                },
+                lyricIds = lyricsDao.versionsForTrack(mergedId).map { it.id },
+                historyEventIds = mergeDao.eventIdsForTrack(mergedId),
+                survivorFeedback = survivorFeedback,
+                mergedFeedback = mergedFeedback,
+            )
+            val now = clock.millis()
+            val journalId = UUID.randomUUID()
+
+            if (automatic != null) check(playbackIdle()) { "Playback started; defer automatic merge" }
             toolsDao.upsertMergeJournal(
                 TrackMergeJournalEntity(
                     id = journalId.toString(),
@@ -192,15 +215,18 @@ class RoomLibraryToolsRepository @Inject constructor(
             // is active, TrainingDatasetBuilder canonicalizes the merged ID to the survivor; after
             // unmerge the same vectors become valid for the restored identity again.
             database.historyDao().rebuildPreferenceStats(0L)
-        }
-
-        mergeFeedback(survivorTrackId, mergedTrackId, survivorFeedback, mergedFeedback)
-        searchIndexer.refreshTracks(listOf(survivorId, mergedId))
+            if (automatic != null) check(playbackIdle()) { "Playback started; defer automatic merge" }
+            CommittedTrackMerge(snapshot, TrackMergeResult(journalId, survivorTrackId, mergedTrackId, evidence))
+        } ?: return null
+        mergeFeedback(survivorTrackId, mergedTrackId, committed.snapshot.survivorFeedback, committed.snapshot.mergedFeedback)
+        searchIndexer.refreshTracks(listOf(survivorTrackId.toString(), mergedTrackId.toString()))
         personalizationTrainer.rebuildFromStoredHistory()
-        return TrackMergeResult(journalId, survivorTrackId, mergedTrackId, evidence)
+        return committed.result
     }
 
-    override suspend fun unmerge(journalId: UUID): Boolean {
+    override suspend fun unmerge(journalId: UUID): Boolean = mergeMutex.withLock { unmergeLocked(journalId) }
+
+    private suspend fun unmergeLocked(journalId: UUID): Boolean {
         val journal = toolsDao.mergeJournal(journalId.toString()) ?: return false
         if (journal.reversedAtEpochMs != null) return false
         val snapshot = runCatching { TrackMergeSnapshotCodec.decode(journal.snapshotJson) }.getOrElse { return false }

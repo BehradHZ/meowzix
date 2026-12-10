@@ -134,6 +134,50 @@ class TrackMergeIntegrationTest {
         assertEquals(1, feedback.snapshot(Instant.now()).count { it.trackId == mergedId })
     }
 
+    @Test
+    fun automaticExactTelegramMergePreservesBothChatOccurrencesAndUndo() = runTest {
+        seedTelegramIdentities("same-account", "same-account")
+        val pair = db.libraryToolsDao().automaticDuplicatePairs().single()
+        assertEquals("TELEGRAM", pair.kind)
+        assertEquals(null, repository.mergeAutomatically(pair) { false })
+        assertFalse(db.libraryDao().trackById(mergedId.toString())!!.hidden)
+
+        val result = requireNotNull(repository.mergeAutomatically(pair) { true })
+        assertTrue(db.libraryDao().trackById(mergedId.toString())!!.hidden)
+        assertTrue(db.libraryDao().trackById(survivorId.toString())!!.favorite)
+        assertEquals(setOf(101L, 202L), db.telegramDao().availableChatIdsForTrack("same-account", survivorId.toString()).toSet())
+        assertEquals(3, db.trackMergeDao().eventIdsForTrack(survivorId.toString()).size)
+        assertTrue(repository.unmerge(result.journalId))
+        assertTrue(db.libraryToolsDao().automaticDuplicatePairs().isEmpty())
+        assertFalse(db.libraryDao().trackById(mergedId.toString())!!.hidden)
+    }
+
+    @Test
+    fun automaticDiscoveryDoesNotMergeAcrossTelegramAccountsOrByMetadata() = runTest {
+        seedTelegramIdentities("first-account", "other-account")
+        val first = db.libraryDao().trackById(survivorId.toString())!!
+        val second = db.libraryDao().trackById(mergedId.toString())!!
+        db.libraryDao().upsertTrack(second.copy(normalizedTitle = first.normalizedTitle))
+        assertTrue(db.libraryToolsDao().automaticDuplicatePairs().isEmpty())
+    }
+
+    private suspend fun seedTelegramIdentities(firstAccount: String, secondAccount: String) {
+        listOf(Triple("source-survivor", firstAccount, 101L), Triple("source-merged", secondAccount, 202L)).forEach { (sourceId, account, chatId) ->
+            val source = db.libraryDao().sourceById(sourceId)!!
+            db.libraryDao().upsertSource(source.copy(
+                type = TrackSourceType.TELEGRAM_REMOTE,
+                availability = SourceAvailability.REMOTE_ONLY,
+                contentUri = null,
+                contentHashSha256 = null,
+            ))
+            db.telegramDao().upsertTelegramTrackSource(TelegramTrackSourceEntity(
+                trackSourceId = sourceId, accountId = account, chatId = chatId, messageId = 123L,
+                tdFileId = 1, tdPersistentFileId = "same-remote-file", fileName = "song.mp3",
+                telegramTitle = "Song", telegramPerformer = "Artist", remoteRevisionKey = null,
+            ))
+        }
+    }
+
     private suspend fun seed() {
         putTrack(survivorId, "Survivor", favorite = false, sourceId = "source-survivor")
         putTrack(mergedId, "Merged", favorite = true, sourceId = "source-merged")

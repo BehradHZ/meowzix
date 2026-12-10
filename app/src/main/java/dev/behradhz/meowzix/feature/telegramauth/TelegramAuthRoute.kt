@@ -107,6 +107,7 @@ fun TelegramAuthRoute(
             onLogout = viewModel::logout,
             onClearError = viewModel::clearError,
             onRefreshSources = viewModel::refreshMusicSources,
+            onSearchSources = viewModel::searchMusicSources,
             onSetSourceMode = viewModel::setMusicSourceMode,
             onSyncSources = viewModel::syncSelectedSources,
             onClearMusicSourceError = viewModel::clearMusicSourceError,
@@ -127,6 +128,7 @@ private fun TelegramAuthScreen(
     onLogout: () -> Unit,
     onClearError: () -> Unit,
     onRefreshSources: () -> Unit,
+    onSearchSources: (String) -> kotlinx.coroutines.flow.Flow<dev.behradhz.meowzix.domain.telegram.TelegramChatSearchPage>,
     onSetSourceMode: (Long, TelegramMusicSourceMode) -> Unit,
     onSyncSources: () -> Unit,
     onClearMusicSourceError: () -> Unit,
@@ -330,6 +332,7 @@ private fun TelegramAuthScreen(
                         musicSourceState = musicSourceState,
                         enabled = !state.isSubmitting,
                         onRefreshSources = onRefreshSources,
+                        onSearchSources = onSearchSources,
                         onSetSourceMode = onSetSourceMode,
                         onSyncSources = onSyncSources,
                         onClearMusicSourceError = onClearMusicSourceError,
@@ -491,6 +494,7 @@ private fun ReadyState(
     musicSourceState: TelegramMusicSourceState,
     enabled: Boolean,
     onRefreshSources: () -> Unit,
+    onSearchSources: (String) -> kotlinx.coroutines.flow.Flow<dev.behradhz.meowzix.domain.telegram.TelegramChatSearchPage>,
     onSetSourceMode: (Long, TelegramMusicSourceMode) -> Unit,
     onSyncSources: () -> Unit,
     onClearMusicSourceError: () -> Unit,
@@ -517,6 +521,7 @@ private fun ReadyState(
         state = musicSourceState,
         enabled = enabled,
         onRefresh = onRefreshSources,
+        onSearch = onSearchSources,
         onSetMode = onSetSourceMode,
         onSync = onSyncSources,
         onClearError = onClearMusicSourceError,
@@ -581,6 +586,6 @@ private fun telegramConnectionLabel(status: TelegramConnectionStatus): String = 
     TelegramConnectionStatus.WAITING_FOR_NETWORK -> "Waiting for network"
     TelegramConnectionStatus.CONNECTING_TO_PROXY -> "Connecting to proxy"
     TelegramConnectionStatus.CONNECTING -> "Connecting"
-    TelegramConnectionStatus.UPDATING -> "Syncing"
+    TelegramConnectionStatus.UPDATING -> "Updating connection"
     TelegramConnectionStatus.CONNECTED -> "Connected"
 }

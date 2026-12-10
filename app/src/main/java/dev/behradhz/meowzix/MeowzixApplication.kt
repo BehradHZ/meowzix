@@ -21,6 +21,7 @@ class MeowzixApplication : Application() {
     @Inject lateinit var managedStorageManager: ManagedStorageManager
     @Inject lateinit var smartQueueLiveAdapter: SmartQueueLiveAdapter
     @Inject lateinit var smartOutcomeAdaptationObserver: SmartOutcomeAdaptationObserver
+    @Inject lateinit var automaticTrackDeduplicator: dev.behradhz.meowzix.data.repository.AutomaticTrackDeduplicator
 
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -31,6 +32,7 @@ class MeowzixApplication : Application() {
         personalizationTrainer.refreshIfStale()
         smartQueueLiveAdapter.initialize()
         smartOutcomeAdaptationObserver.initialize()
+        automaticTrackDeduplicator.initialize()
         applicationScope.launch {
             managedStorageManager.reconcileAndEnforceBudget()
         }

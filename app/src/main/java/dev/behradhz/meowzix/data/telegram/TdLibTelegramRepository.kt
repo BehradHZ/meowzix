@@ -33,6 +33,7 @@ import dev.behradhz.meowzix.domain.telegram.TelegramConnectionStatus
 import dev.behradhz.meowzix.domain.telegram.TelegramProxyDraft
 import dev.behradhz.meowzix.domain.telegram.TelegramProxyState
 import dev.behradhz.meowzix.domain.telegram.TelegramChatSummary
+import dev.behradhz.meowzix.domain.telegram.TelegramChatSearchPage
 import dev.behradhz.meowzix.domain.telegram.TelegramTrackOrigin
 import dev.behradhz.meowzix.domain.telegram.telegramSourceIsProfileMusic
 import dev.behradhz.meowzix.domain.telegram.TelegramMusicSourceMode
@@ -56,6 +57,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -98,6 +106,7 @@ class TdLibTelegramRepository @Inject constructor(
     @Volatile private var resettingClient = false
     private var restartAttempts = 0
     private var lastAutomaticChatRefreshMs = 0L
+    private val chatRefreshInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var retrySourceSyncOnReconnect = false
     private var currentUserId: Long? = null
     private val profileSyncMutexes = ConcurrentHashMap<Long, Mutex>()
@@ -294,99 +303,132 @@ class TdLibTelegramRepository @Inject constructor(
         _musicSourceState.update { it.copy(errorMessage = null, retryAction = null) }
     }
 
+    private fun currentChatSession(activeClient: TdLibClientAdapter, userId: Long): Boolean =
+        client === activeClient && currentUserId == userId &&
+            _authState.value.step == TelegramAuthStep.Ready
+
+    private fun publishChatSummaries(
+        activeClient: TdLibClientAdapter,
+        userId: Long,
+        chats: List<TdApi.Chat>,
+    ): List<TelegramChatSummary> {
+        if (!currentChatSession(activeClient, userId)) return emptyList()
+        val selected = _musicSourceState.value.selectedChatIds
+        val rows = chats.filterNot { isMtprotoProxySponsoredForwardChat(it.positions) }.map { chat ->
+            chat.toSummary(userId, chat.id in selected, localChatPhotoRef(chat))
+        }
+        _musicSourceState.update { state ->
+            if (!currentChatSession(activeClient, userId) || state.accountId != userId.toString()) state
+            else state.copy(chats = mergeDiscoveredChatSummaries(state.chats, rows, state.selectedChatIds))
+        }
+        return rows
+    }
+
+    override fun searchSelectableChats(query: String): Flow<TelegramChatSearchPage> = flow {
+        val activeClient = client
+        val userId = currentUserId
+        if (activeClient == null || userId == null || !currentChatSession(activeClient, userId)) {
+            emit(TelegramChatSearchPage(incomplete = true))
+            return@flow
+        }
+        val found = LinkedHashMap<Long, TelegramChatSummary>()
+        val completed = withTimeoutOrNull(5_000L) {
+            discoverTelegramChats(activeClient, query, 50) { raw ->
+                if (!currentChatSession(activeClient, userId)) throw CancellationException("Telegram session changed")
+                publishChatSummaries(activeClient, userId, raw).forEach { found[it.chatId] = it }
+                emit(TelegramChatSearchPage(found.values.toList(), searching = true))
+            }
+        }
+        emit(TelegramChatSearchPage(found.values.toList(), incomplete = completed != true))
+    }.flowOn(Dispatchers.IO)
+
     override fun refreshSelectableChats() {
         val activeClient = client ?: return showMusicSourceError("Telegram is not ready yet.")
         val userId = currentUserId ?: return showMusicSourceError("Telegram account information is still loading.")
-        if (_musicSourceState.value.isLoadingChats) return
+        if (!chatRefreshInProgress.compareAndSet(false, true)) return
         _musicSourceState.update { it.copy(isLoadingChats = true, errorMessage = null, retryAction = null) }
         scope.launch {
-            runCatching {
-                retryTransientTelegramRead {
-                val accountId = userId.toString()
-                val selectedIds = telegramDao.selectedSources(accountId).mapTo(mutableSetOf()) { it.chatId }
-                val previouslySelected = sourceHistory.previouslySelected(accountId) +
-                    telegramDao.knownChatIds(accountId) + selectedIds
-                // TDLib's null chat list is Main only; archived chats need a separate list.
-                // GetChats is a local snapshot. Request one Archive page first so a fresh
-                // TDLib session can discover chats not already indexed on this device.
-                val mainChatIds = activeClient.send(TdApi.GetChats(null, 100)).chatIds.toList()
-                val archiveList = TdApi.ChatListArchive()
-                var archiveChatIds = activeClient.send(TdApi.GetChats(archiveList, 100)).chatIds.toList()
-                if (archiveChatIds.size < 100) {
-                    val archivePageLoaded = try {
-                        withTimeout(3_000L) {
-                            activeClient.send(TdApi.LoadChats(archiveList, 100))
+            val accountId = userId.toString()
+            try {
+                val completed = withTimeoutOrNull(10_000L) {
+                    val selectedIds = telegramDao.selectedSources(accountId).mapTo(mutableSetOf()) { it.chatId }
+                    val previouslySelected = sourceHistory.previouslySelected(accountId) +
+                        telegramDao.knownChatIds(accountId) + selectedIds
+                    if (!currentChatSession(activeClient, userId)) return@withTimeoutOrNull false
+                    _musicSourceState.update { state ->
+                        if (!currentChatSession(activeClient, userId)) state
+                        else state.copy(previouslySelectedChatIds = previouslySelected)
+                    }
+                    val archive = TdApi.ChatListArchive()
+                    suspend fun snapshots(): Pair<List<Long>, List<Long>> = coroutineScope {
+                        val main = async { boundedChatRead { activeClient.sendBound(TdApi.GetChats(null, 100)) } }
+                        val archived = async { boundedChatRead { activeClient.sendBound(TdApi.GetChats(archive, 100)) } }
+                        Pair(main.await()?.chatIds?.toList().orEmpty(), archived.await()?.chatIds?.toList().orEmpty())
+                    }
+                    val resolved = linkedMapOf<Long, TdApi.Chat>()
+                    suspend fun hydrate(ids: Collection<Long>) {
+                        for (batch in ids.distinct().filterNot(resolved::containsKey).chunked(12)) {
+                            if (!currentChatSession(activeClient, userId)) return
+                            val chats = coroutineScope {
+                                batch.map { id -> async { boundedChatRead(600L) { activeClient.sendBound(TdApi.GetChat(id)) } } }
+                                    .awaitAll().filterNotNull()
+                            }
+                            chats.forEach { resolved[it.id] = it }
+                            publishChatSummaries(activeClient, userId, chats)
                         }
-                        true
-                    } catch (cancelled: CancellationException) {
-                        if (cancelled is TimeoutCancellationException) false else throw cancelled
-                    } catch (_: Exception) {
-                        // TDLib uses 404 for end of list. Also keep locally known chats
-                        // available when the network or Archive page load fails.
-                        false
                     }
-                    // List positions arrive through TDLib updates, sometimes after LoadChats.
-                    repeat(if (archivePageLoaded) 3 else 1) { attempt ->
-                        if (archivePageLoaded && attempt > 0) delay(150L)
-                        val updated = activeClient.send(TdApi.GetChats(archiveList, 100)).chatIds.toList()
-                        if (updated.size >= archiveChatIds.size) archiveChatIds = updated
+                    val initial = snapshots()
+                    // Publish known/selected chats first. Archive/network loading cannot hide cached results.
+                    hydrate(mergeSelectableTelegramChatIds(initial.first, initial.second, selectedIds, previouslySelected))
+                    boundedChatRead(500L) { activeClient.sendBound(TdApi.CreatePrivateChat(userId, false)) }?.let { self ->
+                        resolved[self.id] = self
+                        publishChatSummaries(activeClient, userId, listOf(self))
                     }
-                }
-                val chatIds = mergeSelectableTelegramChatIds(
-                    mainChatIds, archiveChatIds, selectedIds, previouslySelected,
-                ).toMutableSet()
-                runCatching { activeClient.send(TdApi.CreatePrivateChat(userId, false)) }
-                    .getOrNull()?.let { chatIds += it.id }
-                val loadedChats = chatIds.mapNotNull { chatId ->
-                    runCatching { activeClient.send(TdApi.GetChat(chatId)) }.getOrNull()
-                }
-                val summaries = loadedChats.map { chat ->
-                    chat.toSummary(
-                        currentUserId = userId,
-                        selected = chat.id in selectedIds,
-                        profilePhotoRef = localChatPhotoRef(chat),
-                    )
-                }
-                LoadedSelectableChats(loadedChats, summaries, previouslySelected)
-                }
-            }.onSuccess { loaded ->
-                _musicSourceState.update {
-                    it.copy(chats = loaded.summaries, previouslySelectedChatIds = loaded.previouslySelected,
-                        isLoadingChats = false, errorMessage = null, retryAction = null)
-                }
-                // Reconcile chat renames on startup/manual refresh, not only when a TDLib
-                // UpdateChatTitle arrives while the process is alive.
-                scope.launch {
-                    val accountId = currentUserId?.toString() ?: return@launch
-                    loaded.rawChats.filter { it.id in _musicSourceState.value.selectedChatIds }.forEach { chat ->
+                    // Warm a page of Main/Archive independently; TDLib delivers list updates asynchronously.
+                    coroutineScope {
+                        if (initial.first.size < 100) launch {
+                            boundedChatRead(2_500L) { activeClient.sendBound(TdApi.LoadChats(null, 100)) }
+                        }
+                        if (initial.second.size < 100) launch {
+                            boundedChatRead(2_500L) { activeClient.sendBound(TdApi.LoadChats(archive, 100)) }
+                        }
+                    }
+                    val refreshed = snapshots()
+                    hydrate(refreshed.first + refreshed.second)
+                    if (!currentChatSession(activeClient, userId)) return@withTimeoutOrNull false
+                    // Preserve generated playlist titles and user overrides. Avatar IO is restricted to
+                    // selected sources rather than downloading hundreds of unrelated chat photos.
+                    for (chat in resolved.values.filter { it.id in selectedIds }) {
+                        if (!currentChatSession(activeClient, userId)) break
                         telegramDao.updateSelectedSourceTitle(accountId, chat.id, chat.title)
-                        playlistDao.syncTelegramTitle(
-                            telegramPlaylistId(accountId, chat.id).toString(),
-                            chat.title,
-                            Instant.now().toEpochMilli(),
-                        )
-                    }
-                }
-                // Avatars are cosmetic. They must never block Telegram chat discovery.
-                scope.launch {
-                    loaded.rawChats.forEach { chat ->
-                        if (localChatPhotoRef(chat) != null) return@forEach
-                        val ref = resolveChatPhotoRef(activeClient, chat) ?: return@forEach
-                        _musicSourceState.update { state ->
-                            state.copy(
-                                chats = state.chats.map { row ->
-                                    if (row.chatId == chat.id) row.copy(profilePhotoRef = ref) else row
-                                },
-                            )
+                        playlistDao.syncTelegramTitle(telegramPlaylistId(accountId, chat.id).toString(), chat.title,
+                            Instant.now().toEpochMilli())
+                        if (localChatPhotoRef(chat) == null && chat.photo != null) {
+                            scope.launch {
+                                val ref = boundedChatRead(4_000L) { resolveChatPhotoRef(activeClient, chat) } ?: return@launch
+                                _musicSourceState.update { state ->
+                                    if (!currentChatSession(activeClient, userId)) state
+                                    else state.copy(chats = state.chats.map { row ->
+                                        if (row.chatId == chat.id) row.copy(profilePhotoRef = ref) else row
+                                    })
+                                }
+                            }
                         }
                     }
+                    true
                 }
-            }.onFailure { error ->
-                if (error is CancellationException) throw error
-                _musicSourceState.update {
-                    it.copy(isLoadingChats = false, errorMessage = safeMessage(error),
-                        retryAction = TelegramSourceRetry.REFRESH_CHATS)
+                if (completed != true && currentChatSession(activeClient, userId) && _musicSourceState.value.chats.isEmpty()) {
+                    _musicSourceState.update { it.copy(errorMessage = "Telegram chat refresh timed out. Try search or Refresh again.", retryAction = TelegramSourceRetry.REFRESH_CHATS) }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (currentChatSession(activeClient, userId)) {
+                    _musicSourceState.update { it.copy(errorMessage = safeMessage(error), retryAction = TelegramSourceRetry.REFRESH_CHATS) }
+                }
+            } finally {
+                chatRefreshInProgress.set(false)
+                if (currentChatSession(activeClient, userId)) _musicSourceState.update { it.copy(isLoadingChats = false) }
             }
         }
     }
@@ -573,6 +615,7 @@ class TdLibTelegramRepository @Inject constructor(
                 }
                 if (status == TelegramConnectionStatus.CONNECTED &&
                     previous != TelegramConnectionStatus.CONNECTED &&
+                    previous != TelegramConnectionStatus.UPDATING &&
                     _authState.value.step == TelegramAuthStep.Ready && currentUserId != null
                 ) {
                     // Refresh the list after a network/proxy recovery; bounded to avoid
@@ -590,7 +633,17 @@ class TdLibTelegramRepository @Inject constructor(
                     }
                 }
             }
-            is TdApi.UpdateChatTitle -> refreshSelectedChatMetadata(update.chatId)
+            is TdApi.UpdateNewChat -> {
+                val activeClient = client
+                val userId = currentUserId
+                if (activeClient != null && userId != null) publishChatSummaries(activeClient, userId, listOf(update.chat))
+            }
+            is TdApi.UpdateChatTitle -> {
+                _musicSourceState.update { state ->
+                    state.copy(chats = state.chats.map { if (it.chatId == update.chatId) it.copy(title = update.title) else it })
+                }
+                refreshSelectedChatMetadata(update.chatId)
+            }
             is TdApi.UpdateChatPhoto -> refreshSelectedChatMetadata(update.chatId)
             is TdApi.UpdateNewMessage -> handleNewMessage(update.message)
             // A last-message update can arrive without UpdateNewMessage during initial loading.
@@ -657,6 +710,7 @@ class TdLibTelegramRepository @Inject constructor(
                 if (telegramDao.selectedSources(accountId).isNotEmpty()) {
                     syncSelectedSources()
                 }
+                lastAutomaticChatRefreshMs = System.currentTimeMillis()
                 refreshSelectableChats()
             }
             .onFailure { showMusicSourceError(safeMessage(it)) }
@@ -1374,12 +1428,6 @@ internal fun personChatIdFromSelectedSources(
         source.accountId == accountId &&
         telegramPlaylistId(accountId, source.chatId) == playlistId
 }?.chatId
-
-private data class LoadedSelectableChats(
-    val rawChats: List<TdApi.Chat>,
-    val summaries: List<TelegramChatSummary>,
-    val previouslySelected: Set<Long>,
-)
 
 private data class MutableSyncResult(
     var chatsSynced: Int = 0,

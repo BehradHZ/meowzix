@@ -5,8 +5,74 @@ import androidx.room.Query
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
+/** Auto-merge only unambiguous exact pairs, never an identity that the user previously unmerged.
+ * Downloads/send jobs are keyed by Track ID; keep those pairs manual until their state can be migrated safely.
+ */
+private const val AUTOMATIC_DUPLICATE_PAIRS = """
+WITH exact_identities AS (
+    SELECT 'HASH' AS kind, '' AS accountId, s.contentHashSha256 AS contentKey, s.trackId AS trackId
+    FROM track_sources s INNER JOIN tracks t ON t.id = s.trackId
+    WHERE t.hidden = 0 AND s.availability = 'AVAILABLE_LOCAL'
+      AND length(s.contentHashSha256) = 64
+    UNION
+    SELECT 'TELEGRAM' AS kind, tg.accountId, tg.tdPersistentFileId AS contentKey, s.trackId
+    FROM telegram_track_sources tg INNER JOIN track_sources s ON s.id = tg.trackSourceId
+    INNER JOIN tracks t ON t.id = s.trackId
+    WHERE t.hidden = 0 AND s.availability != 'MISSING'
+      AND tg.tdPersistentFileId IS NOT NULL AND tg.tdPersistentFileId != ''
+), exact_pairs AS (
+    SELECT MIN(trackId) AS survivorTrackId, MAX(trackId) AS mergedTrackId, kind, accountId, contentKey
+    FROM exact_identities GROUP BY kind, accountId, contentKey HAVING COUNT(*) = 2
+)
+SELECT survivorTrackId, mergedTrackId, kind, accountId, contentKey FROM exact_pairs p
+WHERE NOT EXISTS (
+    SELECT 1 FROM track_merge_journal j
+    WHERE j.survivorTrackId IN (p.survivorTrackId, p.mergedTrackId)
+       OR j.mergedTrackId IN (p.survivorTrackId, p.mergedTrackId)
+)
+AND NOT EXISTS (
+    SELECT 1 FROM download_records d WHERE d.trackId IN (p.survivorTrackId, p.mergedTrackId)
+)
+AND NOT EXISTS (
+    SELECT 1 FROM telegram_send_jobs j WHERE j.trackId IN (p.survivorTrackId, p.mergedTrackId)
+)
+ORDER BY CASE kind WHEN 'TELEGRAM' THEN 0 ELSE 1 END, survivorTrackId, mergedTrackId
+"""
+
+data class AutomaticDuplicatePair(
+    val survivorTrackId: String,
+    val mergedTrackId: String,
+    val kind: String,
+    val accountId: String,
+    val contentKey: String,
+)
+
 @Dao
 interface LibraryToolsDao {
+    @Query(AUTOMATIC_DUPLICATE_PAIRS)
+    fun observeAutomaticDuplicatePairs(): Flow<List<AutomaticDuplicatePair>>
+
+    @Query(AUTOMATIC_DUPLICATE_PAIRS)
+    suspend fun automaticDuplicatePairs(): List<AutomaticDuplicatePair>
+
+    @Query("""
+        SELECT DISTINCT other.trackId
+        FROM track_sources source JOIN track_sources other
+          ON source.contentHashSha256 = other.contentHashSha256
+        WHERE source.trackId = :trackId AND other.trackId != :trackId
+          AND source.contentHashSha256 IS NOT NULL AND source.contentHashSha256 != ''
+        UNION
+        SELECT DISTINCT other.trackId
+        FROM track_sources source JOIN telegram_track_sources tg ON tg.trackSourceId = source.id
+        JOIN telegram_track_sources matching ON matching.accountId = tg.accountId
+            AND matching.tdPersistentFileId = tg.tdPersistentFileId
+        JOIN track_sources other ON other.id = matching.trackSourceId
+        WHERE source.trackId = :trackId AND other.trackId != :trackId
+          AND source.availability != 'MISSING' AND other.availability != 'MISSING'
+          AND tg.tdPersistentFileId IS NOT NULL AND tg.tdPersistentFileId != ''
+    """)
+    suspend fun exactFileMatchIds(trackId: String): List<String>
+
     @Query("SELECT * FROM track_metadata_overrides WHERE trackId = :trackId LIMIT 1")
     suspend fun metadataOverride(trackId: String): TrackMetadataOverrideEntity?
     @Query("SELECT * FROM track_metadata_overrides ORDER BY trackId")

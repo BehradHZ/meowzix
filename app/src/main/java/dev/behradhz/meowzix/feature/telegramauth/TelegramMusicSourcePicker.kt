@@ -30,6 +30,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -45,6 +47,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.behradhz.meowzix.domain.telegram.TelegramChatKind
+import dev.behradhz.meowzix.domain.telegram.TelegramChatSearchPage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import dev.behradhz.meowzix.domain.telegram.TelegramMusicSourceMode
 import dev.behradhz.meowzix.domain.telegram.TelegramMusicSourceState
 import dev.behradhz.meowzix.domain.telegram.TelegramSourceRetry
@@ -62,11 +69,32 @@ internal fun TelegramMusicSourcePicker(
     onSetMode: (Long, TelegramMusicSourceMode) -> Unit,
     onSync: () -> Unit,
     onClearError: () -> Unit,
+    onSearch: (String) -> Flow<TelegramChatSearchPage> = { flowOf(TelegramChatSearchPage()) },
 ) {
     var query by rememberSaveable { mutableStateOf("") }
+    val term = query.trim()
+    var searchPage by remember(state.accountId, term) {
+        mutableStateOf(TelegramChatSearchPage(searching = term.isNotBlank()))
+    }
+    LaunchedEffect(state.accountId, term, enabled) {
+        if (term.isBlank() || !enabled) {
+            searchPage = TelegramChatSearchPage()
+            return@LaunchedEffect
+        }
+        searchPage = TelegramChatSearchPage(searching = true)
+        delay(250L)
+        try {
+            onSearch(term).collect { searchPage = it }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            searchPage = searchPage.copy(searching = false, incomplete = true)
+        }
+    }
+    val discoveredIds = searchPage.chats.mapTo(hashSetOf()) { it.chatId }
     val filtered = prioritizeTelegramSourceChats(state.chats, state.previouslySelectedChatIds).filter { chat ->
-        query.isBlank() || chat.title.contains(query.trim(), ignoreCase = true) ||
-            chat.kind.displayName().contains(query.trim(), ignoreCase = true)
+        term.isBlank() || chat.chatId in discoveredIds || chat.title.contains(term, ignoreCase = true) ||
+            chat.kind.displayName().contains(term, ignoreCase = true)
     }
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -125,17 +153,22 @@ internal fun TelegramMusicSourcePicker(
                 }
             }
         }
-        if (state.isLoadingChats) {
+        if (state.isLoadingChats || searchPage.searching) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-                Text("Loading Telegram chats…", modifier = Modifier.padding(start = 10.dp),
+                Text(if (searchPage.searching) "Searching Telegram…" else "Refreshing chats…", modifier = Modifier.padding(start = 10.dp),
                     color = TelegramGlassChrome.muted)
             }
-        } else if (filtered.isEmpty()) {
+        }
+        if (searchPage.incomplete) {
+            Text("Search incomplete. Check your connection or try again.",
+                style = MaterialTheme.typography.bodySmall, color = TelegramGlassChrome.muted)
+        }
+        if (filtered.isEmpty() && !state.isLoadingChats && !searchPage.searching && !searchPage.incomplete) {
             Box(
                 modifier = Modifier.fillMaxWidth().height(96.dp),
                 contentAlignment = Alignment.Center,

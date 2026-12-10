@@ -100,7 +100,7 @@ fun telegramProxyConnectionLabel(usingProxy: Boolean, status: TelegramConnection
     TelegramConnectionStatus.WAITING_FOR_NETWORK -> "Waiting for network"
     TelegramConnectionStatus.CONNECTING_TO_PROXY -> "Connecting to proxy…"
     TelegramConnectionStatus.CONNECTING -> if (usingProxy) "Connecting via proxy…" else "Connecting directly…"
-    TelegramConnectionStatus.UPDATING -> "Syncing Telegram…"
+    TelegramConnectionStatus.UPDATING -> "Updating Telegram connection…"
     TelegramConnectionStatus.CONNECTED -> if (usingProxy) "Connected via proxy" else "Connected directly"
 }
 

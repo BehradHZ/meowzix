@@ -3,6 +3,7 @@ package dev.behradhz.meowzix.domain.telegram
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.StateFlow
 
 sealed interface TelegramAuthStep {
@@ -71,6 +72,12 @@ data class TelegramForwardFolder(
     val id: Int,
     val title: String,
     val chats: List<TelegramChatSummary>,
+)
+
+data class TelegramChatSearchPage(
+    val chats: List<TelegramChatSummary> = emptyList(),
+    val searching: Boolean = false,
+    val incomplete: Boolean = false,
 )
 
 data class TelegramSyncResult(
@@ -186,6 +193,7 @@ interface TelegramRepository {
     fun clearProxyError()
 
     fun refreshSelectableChats()
+    fun searchSelectableChats(query: String): Flow<TelegramChatSearchPage> = flowOf(TelegramChatSearchPage())
     fun setMusicSourceMode(chatId: Long, mode: TelegramMusicSourceMode)
     fun syncSelectedSources()
     /** Resolve a selected source playlist without requiring the chat picker to be open. */

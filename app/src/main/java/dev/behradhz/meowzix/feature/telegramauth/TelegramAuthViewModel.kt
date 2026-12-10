@@ -36,6 +36,7 @@ class TelegramAuthViewModel @Inject constructor(
     fun clearProxyError() = repository.clearProxyError()
 
     fun refreshMusicSources() = repository.refreshSelectableChats()
+    fun searchMusicSources(query: String) = repository.searchSelectableChats(query)
     fun setMusicSourceMode(chatId: Long, mode: TelegramMusicSourceMode) =
         repository.setMusicSourceMode(chatId, mode)
     fun syncSelectedSources() = repository.syncSelectedSources()
