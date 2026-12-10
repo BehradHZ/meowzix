@@ -225,6 +225,10 @@ interface TelegramForwardRepository {
 
     suspend fun searchChats(query: String, limit: Int = 50): List<TelegramChatSummary>
 
+    fun searchChatPages(query: String, limit: Int = 50): Flow<TelegramChatSearchPage> = flow {
+        emit(TelegramChatSearchPage(searchChats(query, limit)))
+    }
+
     /** Show recent destinations immediately while TDLib refreshes their metadata. */
     fun cachedRecentForwardChats(): List<TelegramChatSummary>? = null
 

@@ -453,27 +453,28 @@ class NowPlayingViewModel @Inject constructor(
     }
 
     fun searchForwardChats(query: String) {
-        _forwardState.update { it.copy(query = query, isSearching = true, errorMessage = null) }
         forwardSearchJob?.cancel()
+        _forwardState.update { it.copy(query = query, isSearching = true, errorMessage = null,
+            chats = if (query.isBlank()) it.chats else it.chats.filter { chat -> chat.title.contains(query.trim(), ignoreCase = true) }) }
         forwardSearchJob = viewModelScope.launch {
-            if (query.isNotBlank()) delay(120)
-            runCatching { telegramForwardRepository.searchChats(query) }
-                .onSuccess { chats ->
-                    if (_forwardState.value.isOpen && _forwardState.value.query == query) {
-                        _forwardState.update { it.copy(chats = chats, isSearching = false) }
+            if (query.isNotBlank()) delay(250)
+            try {
+                telegramForwardRepository.searchChatPages(query).collect { page ->
+                    _forwardState.update {
+                        if (it.isOpen && it.query == query) it.copy(
+                            chats = page.chats, isSearching = page.searching,
+                            errorMessage = if (page.incomplete && page.chats.isEmpty()) "Telegram search incomplete. Try again." else null,
+                        ) else it
                     }
                 }
-                .onFailure { error ->
-                    if (_forwardState.value.isOpen && _forwardState.value.query == query) {
-                        _forwardState.update {
-                            it.copy(
-                                chats = emptyList(),
-                                isSearching = false,
-                                errorMessage = error.message ?: "Unable to search Telegram chats.",
-                            )
-                        }
-                    }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _forwardState.update {
+                    if (it.isOpen && it.query == query) it.copy(isSearching = false,
+                        errorMessage = error.message ?: "Unable to search Telegram chats.") else it
                 }
+            }
         }
     }
 

@@ -292,21 +292,22 @@ class TelegramForwardOverlayService : Service(), LifecycleOwner, SavedStateRegis
 
     private fun search(query: String) {
         searchJob?.cancel()
-        _ui.update { it.copy(query = query, isSearching = true, errorMessage = null) }
+        _ui.update { it.copy(query = query, isSearching = true, errorMessage = null,
+            chats = if (query.isBlank()) it.chats else it.chats.filter { chat -> chat.title.contains(query.trim(), ignoreCase = true) }) }
         searchJob = scope.launch {
-            delay(180)
+            if (query.isNotBlank()) delay(250)
             try {
-                val chats = forward.searchChats(query)
-                _ui.update { if (it.query == query) it.copy(chats = chats, isSearching = false) else it }
+                forward.searchChatPages(query).collect { page ->
+                    _ui.update { if (it.query == query) it.copy(
+                        chats = page.chats, isSearching = page.searching,
+                        errorMessage = if (page.incomplete && page.chats.isEmpty()) "Telegram search incomplete. Try again." else null,
+                    ) else it }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Throwable) {
-                _ui.update {
-                    if (it.query == query) it.copy(
-                        isSearching = false,
-                        errorMessage = "Unable to load Telegram chats. Check the connection and retry.",
-                    ) else it
-                }
+            } catch (_: Exception) {
+                _ui.update { if (it.query == query) it.copy(isSearching = false,
+                    errorMessage = "Unable to load Telegram chats. Check the connection and retry.") else it }
             }
         }
     }

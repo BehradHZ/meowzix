@@ -24,6 +24,7 @@ import dev.behradhz.meowzix.data.db.TrackSourceEntity
 import dev.behradhz.meowzix.domain.telegram.TelegramAuthStep
 import dev.behradhz.meowzix.domain.telegram.TelegramChatKind
 import dev.behradhz.meowzix.domain.telegram.TelegramChatSummary
+import dev.behradhz.meowzix.domain.telegram.TelegramChatSearchPage
 import dev.behradhz.meowzix.domain.telegram.TelegramForwardFolder
 import dev.behradhz.meowzix.domain.telegram.TelegramForwardOptions
 import dev.behradhz.meowzix.domain.telegram.formatTelegramMediaTimestamp
@@ -54,6 +55,8 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.lastOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
@@ -246,44 +249,56 @@ class TdLibTelegramForwardRepository @Inject constructor(
     }
 
     override suspend fun searchChats(query: String, limit: Int): List<TelegramChatSummary> {
+        val page = searchChatPages(query, limit).lastOrNull() ?: return emptyList()
+        if (page.incomplete && page.chats.isEmpty()) error("Telegram search incomplete. Check your connection and retry.")
+        return page.chats
+    }
+
+    override fun searchChatPages(query: String, limit: Int): Flow<TelegramChatSearchPage> = channelFlow {
         val client = TdLibClientAdapter.activeOrNull() ?: error("Telegram is not connected yet.")
-        if (telegramRepository.authState.value.step !is TelegramAuthStep.Ready) {
-            error("Reconnect Telegram to search chats.")
-        }
+        if (telegramRepository.authState.value.step !is TelegramAuthStep.Ready) error("Reconnect Telegram to search chats.")
         val accountId = telegramRepository.musicSourceState.value.accountId
             ?: error("Telegram account information is still loading.")
         val userId = accountId.toLongOrNull() ?: error("Telegram account information is invalid.")
         val safeLimit = limit.coerceIn(1, 50)
         val term = query.trim()
         val selectedIds = telegramRepository.musicSourceState.value.selectedChatIds
+        fun checkSession() {
+            if (telegramRepository.musicSourceState.value.accountId != accountId ||
+                TdLibClientAdapter.activeOrNull() !== client ||
+                telegramRepository.authState.value.step !is TelegramAuthStep.Ready
+            ) throw CancellationException("Telegram session changed")
+        }
         if (term.isEmpty()) {
-            val ids = boundedChatRead(900L) { client.sendBound(TdApi.GetChats(null, safeLimit)) }
-                ?.chatIds?.toMutableList().orEmpty().toMutableList()
+            val cached = cachedRecentForwardChats()?.take(safeLimit).orEmpty()
+            if (cached.isNotEmpty()) send(TelegramChatSearchPage(cached, searching = true))
+            val snapshot = boundedChatRead(900L) { client.sendBound(TdApi.GetChats(null, safeLimit)) }
+            val ids = snapshot?.chatIds?.toMutableList().orEmpty().toMutableList()
             boundedChatRead(400L) { client.sendBound(TdApi.CreatePrivateChat(userId, false)) }
                 ?.let { if (it.id !in ids) ids.add(0, it.id) }
             val rows = withTimeoutOrNull(2_500L) {
                 resolveForwardChats(client, ids.take(safeLimit), userId, selectedIds)
-            }.orEmpty()
-            if (telegramRepository.musicSourceState.value.accountId != accountId || TdLibClientAdapter.activeOrNull() !== client) {
-                throw CancellationException("Telegram session changed")
             }
-            if (rows.isNotEmpty()) snapshots.saveRecentChats(accountId, rows)
-            return rows.ifEmpty { cachedRecentForwardChats()?.take(safeLimit).orEmpty() }
+            checkSession()
+            if (!rows.isNullOrEmpty()) snapshots.saveRecentChats(accountId, rows)
+            send(TelegramChatSearchPage(rows.orEmpty().ifEmpty { cached }, incomplete = snapshot == null || rows == null))
+            return@channelFlow
         }
         val result = LinkedHashMap<Long, TelegramChatSummary>()
-        telegramRepository.musicSourceState.value.chats.filter { it.title.contains(term, ignoreCase = true) }
+        (telegramRepository.musicSourceState.value.chats + cachedRecentForwardChats().orEmpty())
+            .filter { it.title.contains(term, ignoreCase = true) }
             .take(safeLimit).forEach { result[it.chatId] = it }
+        if (result.isNotEmpty()) send(TelegramChatSearchPage(result.values.take(safeLimit), searching = true))
         val completed = withTimeoutOrNull(5_000L) {
             discoverTelegramChats(client, term, safeLimit) { raw ->
+                checkSession()
                 raw.forEach { chat -> result[chat.id] = chat.toForwardSummary(userId, chat.id in selectedIds) }
+                send(TelegramChatSearchPage(result.values.take(safeLimit), searching = true))
             }
         }
-        if (telegramRepository.musicSourceState.value.accountId != accountId || TdLibClientAdapter.activeOrNull() !== client) {
-            throw CancellationException("Telegram session changed")
-        }
-        if (result.isEmpty() && completed != true) error("Telegram search incomplete. Check your connection and retry.")
-        return result.values.take(safeLimit)
-    }
+        checkSession()
+        send(TelegramChatSearchPage(result.values.take(safeLimit), incomplete = completed != true))
+    }.flowOn(Dispatchers.IO)
 
     /** Bounded parallel TDLib metadata reads preserve search/list ordering. */
     private suspend fun resolveForwardChats(
