@@ -75,7 +75,7 @@ internal suspend fun discoverTelegramChats(
                 boundedChatRead(2_000L) { client.sendBound(TdApi.SearchChatsOnServer(term, null, cap)) }
             }
             val public = async {
-                boundedChatRead(2_000L) { client.sendBound(TdApi.SearchPublicChats(term.removePrefix("@"))) }
+                boundedChatRead(2_000L) { client.sendBound(TdApi.SearchPublicChats(term.removePrefix("@"), null)) }
             }
             Pair(server.await(), public.await())
         }
