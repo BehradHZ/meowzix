@@ -44,6 +44,7 @@ import dev.behradhz.meowzix.domain.telegram.TelegramSyncResult
 import dev.behradhz.meowzix.domain.telegram.telegramAuthRecoveryTimeoutMs
 import dev.behradhz.meowzix.domain.telegram.telegramPlaylistId
 import java.io.File
+import java.io.IOException
 import java.time.Instant
 import java.util.Locale
 import java.util.UUID
@@ -70,6 +71,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
@@ -874,16 +876,6 @@ class TdLibTelegramRepository @Inject constructor(
     private suspend fun previewNewSource(accountId: String, selected: TelegramSelectedSourceEntity) {
         val activeClient = client ?: return
         val chatId = selected.chatId
-        suspend fun filtered(filter: TdApi.SearchMessagesFilter, limit: Int): List<TdApi.Message> {
-            // Use named Java fields to avoid coupling to TDLib's evolving topic constructor.
-            val request = TdApi.SearchChatMessages().apply {
-                this.chatId = chatId
-                query = ""
-                this.limit = limit
-                this.filter = filter
-            }
-            return activeClient.sendBound(request).messages.toList()
-        }
         fun playable(messages: List<TdApi.Message>): List<TdApi.Message> =
             messages.filter { it.chatId == chatId && it.toAudioCandidate() != null }
 
@@ -893,13 +885,10 @@ class TdLibTelegramRepository @Inject constructor(
                     playable(activeClient.sendBound(TdApi.GetChatHistory(chatId, 0L, 0, 50, true)).messages.toList())
                 }.orEmpty() },
                 { boundedChatRead(4_000L) {
-                    playable(filtered(TdApi.SearchMessagesFilterAudio(), 40))
+                    playable(searchMediaPage(activeClient, chatId, TelegramMediaFilter.AUDIO, 0L, 40).rows)
                 }.orEmpty() },
                 { boundedChatRead(4_000L) {
-                    playable(filtered(TdApi.SearchMessagesFilterDocument(), 30))
-                }.orEmpty() },
-                { boundedChatRead(4_000L) {
-                    playable(activeClient.sendBound(TdApi.GetChatHistory(chatId, 0L, 0, 50, false)).messages.toList())
+                    playable(searchMediaPage(activeClient, chatId, TelegramMediaFilter.DOCUMENT, 0L, 30).rows)
                 }.orEmpty() },
             ),
             key = { message -> message.id },
@@ -914,44 +903,95 @@ class TdLibTelegramRepository @Inject constructor(
         }
     }
 
+    private suspend fun searchMediaPage(
+        activeClient: TdLibClientAdapter,
+        chatId: Long,
+        mediaFilter: TelegramMediaFilter,
+        cursor: Long,
+        pageSize: Int = 100,
+    ): TelegramMediaPage<TdApi.Message> {
+        val request = TdApi.SearchChatMessages().apply {
+            this.chatId = chatId
+            query = ""
+            fromMessageId = cursor
+            limit = pageSize
+            filter = when (mediaFilter) {
+                TelegramMediaFilter.AUDIO -> TdApi.SearchMessagesFilterAudio()
+                TelegramMediaFilter.DOCUMENT -> TdApi.SearchMessagesFilterDocument()
+            }
+        }
+        val page = withTimeoutOrNull(12_000L) { activeClient.sendBound(request) }
+            ?: throw IOException("Telegram media search timed out")
+        val messages = page.messages.toList()
+        check(messages.all { it.chatId == chatId }) { "Telegram returned a different chat." }
+        return TelegramMediaPage(messages, page.nextFromMessageId)
+    }
+
+    private fun verifyMusicSyncSession(activeClient: TdLibClientAdapter, accountId: String) {
+        check(client === activeClient && currentUserId?.toString() == accountId &&
+            authState.value.step == TelegramAuthStep.Ready) { "Telegram session changed." }
+    }
+
+    private fun verifyMusicSyncConnected(activeClient: TdLibClientAdapter, accountId: String) {
+        verifyMusicSyncSession(activeClient, accountId)
+        if (authState.value.connectionStatus != TelegramConnectionStatus.CONNECTED) {
+            throw IOException("Telegram connection interrupted during music sync")
+        }
+    }
+
     private suspend fun syncSource(
         accountId: String,
         selected: TelegramSelectedSourceEntity,
         forceFullScan: Boolean = false,
     ): MutableSyncResult {
         val activeClient = client ?: error("Telegram is not ready yet.")
+        val chatId = selected.chatId
         val result = MutableSyncResult(chatsSynced = 1)
         val checkpoint = telegramSyncCheckpoint(selected.newestMessageId, selected.initialScanComplete, forceFullScan)
         val seenEligibleIds = mutableSetOf<Long>()
         val processedMessageIds = mutableSetOf<Long>()
-        var fromMessageId = 0L
         var newestScanned = selected.newestMessageId ?: 0L
-        var newestInHistory = 0L
-        var reachedCheckpoint = false
-        var reachedHistoryEnd = false
-        var pagesScanned = 0
+        // Capture existing sources before scanning. A concurrent live arrival is never a
+        // deletion candidate merely because it was not in the search snapshot.
+        val knownBeforeScan = if (checkpoint == null) {
+            telegramDao.telegramMessageSourcesForChat(accountId, chatId)
+        } else emptyList()
 
-        // TDLib exposes the last known message even before history pagination catches up.
-        val latestMessage = boundedChatRead(1_000L) {
-            activeClient.sendBound(TdApi.GetChat(selected.chatId)).lastMessage
-        }
-        if (latestMessage != null && (checkpoint == null || latestMessage.id > checkpoint)) {
-            processedMessageIds += latestMessage.id
-            newestScanned = maxOf(newestScanned, latestMessage.id)
-            persistTelegramMessage(accountId, latestMessage)?.let { created ->
-                seenEligibleIds += latestMessage.id
-                result.messagesScanned++
-                if (created) result.tracksImported++ else result.tracksUpdated++
-                syncChatPlaylist(accountId, selected.chatId, selected.title)
+        suspend fun checkSelected() {
+            verifyMusicSyncSession(activeClient, accountId)
+            check(telegramDao.selectedSource(accountId, chatId) != null) {
+                "This chat is no longer a selected music source."
             }
         }
 
-        suspend fun refreshProfileAfterLatestMessages() {
+        suspend fun publish(messages: List<TdApi.Message>) {
+            checkSelected()
+            var pending = 0
+            for (message in messages) {
+                if (checkpoint != null && message.id <= checkpoint) continue
+                if (!processedMessageIds.add(message.id)) continue
+                verifyMusicSyncSession(activeClient, accountId)
+                result.messagesScanned++
+                newestScanned = maxOf(newestScanned, message.id)
+                val created = persistTelegramMessage(accountId, message) ?: continue
+                seenEligibleIds += message.id
+                if (created) result.tracksImported++ else result.tracksUpdated++
+                pending++
+                if (result.tracksImported + result.tracksUpdated == 1 || pending >= 16) {
+                    syncChatPlaylist(accountId, chatId, selected.title)
+                    pending = 0
+                }
+            }
+            if (pending > 0) syncChatPlaylist(accountId, chatId, selected.title)
+        }
+
+        suspend fun refreshProfileMusicIfApplicable() {
             if (selected.kind != TelegramChatKind.PRIVATE.name &&
                 selected.kind != TelegramChatKind.SAVED_MESSAGES.name
             ) return
+            verifyMusicSyncSession(activeClient, accountId)
             try {
-                refreshPersonProfileMusic(selected.chatId)
+                refreshPersonProfileMusic(chatId)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -961,80 +1001,117 @@ class TdLibTelegramRepository @Inject constructor(
             }
         }
 
-        while (!reachedCheckpoint) {
-            val page = try {
-                activeClient.send(TdApi.GetChatHistory(selected.chatId, fromMessageId, 0, 100, false))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                // Private profile-pinned audio must still refresh if chat history is restricted.
-                if (pagesScanned == 0) refreshProfileAfterLatestMessages()
-                throw error
+        // A temporary connection failure must not turn a cached empty search into a completed
+        // initial scan or a new checkpoint. The foreground preview remains available meanwhile.
+        withTimeoutOrNull(10_000L) {
+            authState.first { it.connectionStatus == TelegramConnectionStatus.CONNECTED }
+        } ?: throw IOException("Telegram connection timed out before music sync")
+        checkSelected()
+
+        var refreshedProfile = false
+        suspend fun refreshProfileOnce() {
+            if (!refreshedProfile) {
+                refreshedProfile = true
+                refreshProfileMusicIfApplicable()
             }
-            if (page.messages.isEmpty()) {
-                reachedHistoryEnd = true
-                break
+        }
+
+        // Only unsupported/invalid search or a broken cursor invokes the old history path.
+        // Network timeouts, flood waits, cancellation and authorization errors never trigger
+        // a competing scan or advance a checkpoint.
+        val mediaSupported = try {
+            scanTelegramMediaPages(
+                checkpoint = checkpoint,
+                key = { message: TdApi.Message -> message.id },
+                read = { filter, cursor ->
+                    checkSelected()
+                    searchMediaPage(activeClient, chatId, filter, cursor)
+                },
+                publish = { messages ->
+                    publish(messages)
+                    if (result.tracksImported + result.tracksUpdated > 0) refreshProfileOnce()
+                },
+            )
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: TelegramMediaPaginationException) {
+            false
+        } catch (error: TdLibException) {
+            if (error.errorCode == 400 || error.errorCode == 501) false else throw error
+        }
+
+        if (!mediaSupported) {
+            var cursor = 0L
+            while (true) {
+                checkSelected()
+                val page = withTimeoutOrNull(12_000L) {
+                    activeClient.sendBound(TdApi.GetChatHistory(chatId, cursor, 0, 100, false))
+                } ?: throw IOException("Telegram history fallback timed out")
+                val rows = page.messages.toList()
+                if (rows.isEmpty()) break
+                check(rows.all { it.chatId == chatId && it.id > 0L &&
+                    (cursor == 0L || it.id <= cursor) }) { "Invalid Telegram history page." }
+                publish(rows)
+                if (result.tracksImported + result.tracksUpdated > 0) refreshProfileOnce()
+                if (checkpoint != null && rows.any { it.id <= checkpoint }) break
+                val next = rows.minOf { it.id }
+                if (cursor != 0L && next >= cursor) throw IOException("Telegram history cursor did not progress")
+                cursor = next
             }
-            pagesScanned++
-            var lastMessageId = fromMessageId
-            var changedInPage = false
-            newestInHistory = maxOf(newestInHistory, page.messages.maxOf { it.id })
-            for (message in page.messages) {
-                result.messagesScanned++
-                newestScanned = maxOf(newestScanned, message.id)
-                lastMessageId = message.id
-                if (checkpoint != null && message.id <= checkpoint) {
-                    reachedCheckpoint = true
-                    break
-                }
-                if (!processedMessageIds.add(message.id)) continue
-                val persisted = persistTelegramMessage(accountId, message)
-                if (persisted != null) {
-                    seenEligibleIds += message.id
-                    changedInPage = true
-                    if (persisted) result.tracksImported++ else result.tracksUpdated++
-                    if (pagesScanned == 1 && result.tracksImported + result.tracksUpdated == 1) {
-                        // First song becomes visible without waiting for the page or deep scan.
-                        syncChatPlaylist(accountId, selected.chatId, selected.title)
+        }
+        refreshProfileOnce()
+        verifyMusicSyncConnected(activeClient, accountId)
+        checkSelected()
+
+        // Search indexes may omit messages. Absence from a filtered result alone is
+        // never proof of deletion; ask TDLib for each previously known missing candidate.
+        // No destructive writes occur until all verification reads have succeeded.
+        val staleIds = mutableSetOf<String>()
+        if (shouldReconcileTelegramMissing(selected.initialScanComplete, forceFullScan, checkpoint == null)) {
+            val candidates = knownBeforeScan.filterNot { it.messageId in seenEligibleIds }
+            for (batch in candidates.chunked(50)) {
+                verifyMusicSyncConnected(activeClient, accountId)
+                checkSelected()
+                val ids = batch.map { it.messageId }.toLongArray()
+                val response = withTimeoutOrNull(12_000L) {
+                    activeClient.sendBound(TdApi.GetMessages(chatId, ids))
+                } ?: throw IOException("Telegram message verification timed out")
+                check(response.messages.size == batch.size) { "Incomplete Telegram message verification." }
+                for ((index, old) in batch.withIndex()) {
+                    val message: TdApi.Message? = response.messages[index]
+                    if (message == null) {
+                        staleIds += old.trackSourceId
+                    } else {
+                        check(message.chatId == chatId && message.id == old.messageId) {
+                            "Telegram message verification did not match."
+                        }
+                        if (message.toAudioCandidate() == null) staleIds += old.trackSourceId
+                        else publish(listOf(message))
                     }
                 }
             }
-            // Flush latest page before profile requests and deep history. Batch older pages.
-            if (changedInPage && (pagesScanned == 1 || pagesScanned % 5 == 0)) {
-                syncChatPlaylist(accountId, selected.chatId, selected.title)
-            }
-            if (pagesScanned == 1) refreshProfileAfterLatestMessages()
-            if (reachedCheckpoint || lastMessageId == 0L || lastMessageId == fromMessageId) break
-            fromMessageId = lastMessageId
-        }
-        if (pagesScanned == 0) refreshProfileAfterLatestMessages()
-
-        // Cached history does not prove deletion, especially after a network interruption.
-        val verifiedHistoryEnd = reachedHistoryEnd && telegramHistoryConnectionAvailable() &&
-            !(pagesScanned == 0 && latestMessage != null)
-        if (forceFullScan && !telegramHistoryConnectionAvailable()) {
-            error("Telegram disconnected during refresh. Existing songs were kept.")
-        }
-        if (shouldReconcileTelegramMissing(selected.initialScanComplete, forceFullScan, verifiedHistoryEnd)) {
-            // A live message newer than the scan's first history page must not be pruned.
-            val scanUpperBound = if (pagesScanned == 0) Long.MAX_VALUE else newestInHistory
-            val staleIds = telegramDao.telegramMessageSourcesForChat(accountId, selected.chatId)
-                .filter { it.messageId <= scanUpperBound && it.messageId !in seenEligibleIds }
-                .map { it.trackSourceId }
-            if (staleIds.isNotEmpty()) {
-                libraryDao.updateAvailability(staleIds, SourceAvailability.MISSING, Instant.now().toEpochMilli())
-                result.sourcesMarkedMissing += staleIds.size
-            }
         }
 
-        telegramDao.updateSyncCheckpoint(
-            accountId = accountId,
-            chatId = selected.chatId,
-            newestMessageId = newestScanned.takeIf { it > 0L },
-            initialScanComplete = telegramInitialScanComplete(selected.initialScanComplete, verifiedHistoryEnd),
-            syncedAt = Instant.now().toEpochMilli(),
-        )
-        syncChatPlaylist(accountId, selected.chatId, selected.title)
+        database.withTransaction {
+            verifyMusicSyncConnected(activeClient, accountId)
+            checkSelected()
+            val now = Instant.now().toEpochMilli()
+            staleIds.toList().chunked(400).forEach {
+                libraryDao.updateAvailability(it, SourceAvailability.MISSING, now)
+            }
+            result.sourcesMarkedMissing = staleIds.size
+            // Both filters (or a successful fallback) must finish before the shared checkpoint
+            // is advanced. A canceled/failed scan leaves the previous checkpoint intact.
+            telegramDao.updateSyncCheckpoint(
+                accountId = accountId,
+                chatId = chatId,
+                newestMessageId = newestScanned.takeIf { it > 0L },
+                initialScanComplete = telegramInitialScanComplete(selected.initialScanComplete, checkpoint == null),
+                syncedAt = now,
+            )
+            syncChatPlaylist(accountId, chatId, selected.title)
+        }
         return result
     }
 
@@ -1397,10 +1474,10 @@ class TdLibTelegramRepository @Inject constructor(
                 databaseDirectory.absolutePath,
                 filesDirectory.absolutePath,
                 byteArrayOf(),
-                true,
-                true,
-                false,
-                false,
+                true, // use_file_database
+                true, // use_chat_info_database
+                true, // use_message_database: required by SearchChatMessages
+                false, // use_secret_chats
                 apiId,
                 BuildConfig.TELEGRAM_API_HASH,
                 Locale.getDefault().toLanguageTag(),
