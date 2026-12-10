@@ -6,6 +6,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.behradhz.meowzix.core.model.SourceAvailability
 import dev.behradhz.meowzix.data.db.LibraryDao
 import dev.behradhz.meowzix.data.db.LibraryToolsDao
+import dev.behradhz.meowzix.data.db.MeowzixDatabase
 import dev.behradhz.meowzix.domain.playback.QueueRepository
 import java.io.File
 import java.security.MessageDigest
@@ -19,6 +20,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -33,21 +35,25 @@ class AutomaticTrackDeduplicator @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val libraryDao: LibraryDao,
     private val toolsDao: LibraryToolsDao,
+    private val database: MeowzixDatabase,
     private val tools: RoomLibraryToolsRepository,
     private val queue: QueueRepository,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val initialized = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
     fun initialize() {
         if (!initialized.compareAndSet(false, true)) return
         scope.launch {
             // Let playback session restoration and initial DB reads settle first.
             delay(3_000L)
             combine(
-                toolsDao.observeAutomaticDuplicatePairs().distinctUntilChanged(),
+                database.invalidationTracker.createFlow("tracks", "track_sources", "telegram_track_sources", "track_merge_journal", "download_records", "telegram_send_jobs"),
                 queue.queueState.map { it.items.isEmpty() }.distinctUntilChanged(),
-            ) { pairs, idle -> if (idle) pairs else emptyList() }
+            ) { _, idle -> idle }
+                .debounce(1_200L)
+                .map { idle -> if (idle) toolsDao.automaticDuplicatePairs() else emptyList() }
                 .distinctUntilChanged().collect { pairs ->
                     for (pair in pairs) {
                         if (queue.queueState.value.items.isNotEmpty()) break
