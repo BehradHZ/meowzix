@@ -445,7 +445,7 @@ class TdLibTelegramRepository @Inject constructor(
             runCatching {
                 if (mode != TelegramMusicSourceMode.NONE) {
                     val existing = telegramDao.selectedSource(accountId, chatId)
-                    shouldSync = existing == null
+                    shouldSync = existing == null || !existing.initialScanComplete
                     database.withTransaction {
                         telegramDao.upsertSelectedSource(
                             TelegramSelectedSourceEntity(
@@ -525,7 +525,9 @@ class TdLibTelegramRepository @Inject constructor(
         }
     }
 
-    override fun syncSelectedSources() {
+    override fun syncSelectedSources() = scheduleSourceSync()
+
+    private fun scheduleSourceSync(preferredAccountId: String? = null, preferredChatId: Long? = null) {
         if (currentUserId == null) {
             showMusicSourceError("Telegram account information is still loading.")
             return
@@ -541,15 +543,34 @@ class TdLibTelegramRepository @Inject constructor(
                 }
                 val total = MutableSyncResult()
                 try {
-                    selected.forEach { source ->
-                        // Never recreate a source that was deselected during a previous scan.
-                        telegramDao.selectedSource(accountId, source.chatId)?.let {
-                            total.add(syncSource(accountId, it))
+                    val ordered = selected.sortedWith(
+                        compareBy<TelegramSelectedSourceEntity> {
+                            !(preferredAccountId == accountId && it.chatId == preferredChatId)
+                        }.thenBy { it.initialScanComplete },
+                    )
+                    var firstError: Exception? = null
+                    var retryable = false
+                    for (source in ordered) {
+                        if (currentUserId?.toString() != accountId) return@withSourceSyncState
+                        try {
+                            // Never recreate a source that was deselected during a previous scan.
+                            telegramDao.selectedSource(accountId, source.chatId)?.let {
+                                total.add(syncSource(accountId, it))
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            if (firstError == null) firstError = error
+                            retryable = retryable || telegramErrorGuidance(error).retryable
                         }
                     }
-                    retrySourceSyncOnReconnect = false
+                    retrySourceSyncOnReconnect = retryable
                     _musicSourceState.update {
-                        it.copy(lastSyncResult = total.toDomain(), errorMessage = null, retryAction = null)
+                        it.copy(
+                            lastSyncResult = total.toDomain(),
+                            errorMessage = firstError?.let(::safeMessage),
+                            retryAction = if (firstError != null) TelegramSourceRetry.SYNC_SELECTED else null,
+                        )
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -827,9 +848,14 @@ class TdLibTelegramRepository @Inject constructor(
                 withSourceSyncState {
                     val selected = telegramDao.selectedSource(accountId, chatId)
                         ?: return@withSourceSyncState
-                    val result = syncSource(accountId, selected)
-                    _musicSourceState.update {
-                        it.copy(lastSyncResult = result.toDomain(), errorMessage = null, retryAction = null)
+                    // Only the small playable preview owns the foreground lane. Deep history,
+                    // profile reconciliation and checkpoint commits are background work.
+                    try {
+                        previewNewSource(accountId, selected)
+                    } finally {
+                        if (currentUserId?.toString() == accountId) {
+                            scheduleSourceSync(accountId, chatId)
+                        }
                     }
                 }
             }
@@ -837,6 +863,54 @@ class TdLibTelegramRepository @Inject constructor(
             throw cancelled
         } catch (error: Exception) {
             _musicSourceState.update { it.copy(errorMessage = safeMessage(error)) }
+        }
+    }
+
+    /**
+     * Publish playable metadata from whichever recent/filtered read finishes first.
+     * This is intentionally additive: no checkpoint, missing-source reconciliation or
+     * media downloads may depend on the result of a partial search.
+     */
+    private suspend fun previewNewSource(accountId: String, selected: TelegramSelectedSourceEntity) {
+        val activeClient = client ?: return
+        val chatId = selected.chatId
+        suspend fun filtered(filter: TdApi.SearchMessagesFilter, limit: Int): List<TdApi.Message> {
+            // Use named Java fields to avoid coupling to TDLib's evolving topic constructor.
+            val request = TdApi.SearchChatMessages().apply {
+                this.chatId = chatId
+                query = ""
+                this.limit = limit
+                this.filter = filter
+            }
+            return activeClient.sendBound(request).messages.toList()
+        }
+        fun playable(messages: List<TdApi.Message>): List<TdApi.Message> =
+            messages.filter { it.chatId == chatId && it.toAudioCandidate() != null }
+
+        collectTelegramPlayablePreview(
+            reads = listOf(
+                { boundedChatRead(600L) {
+                    playable(activeClient.sendBound(TdApi.GetChatHistory(chatId, 0L, 0, 50, true)).messages.toList())
+                }.orEmpty() },
+                { boundedChatRead(4_000L) {
+                    playable(filtered(TdApi.SearchMessagesFilterAudio(), 40))
+                }.orEmpty() },
+                { boundedChatRead(4_000L) {
+                    playable(filtered(TdApi.SearchMessagesFilterDocument(), 30))
+                }.orEmpty() },
+                { boundedChatRead(4_000L) {
+                    playable(activeClient.sendBound(TdApi.GetChatHistory(chatId, 0L, 0, 50, false)).messages.toList())
+                }.orEmpty() },
+            ),
+            key = { message -> message.id },
+        ) { batch ->
+            if (client !== activeClient || currentUserId?.toString() != accountId ||
+                telegramDao.selectedSource(accountId, chatId) == null
+            ) return@collectTelegramPlayablePreview
+            for (message in batch) {
+                persistTelegramMessage(accountId, message)
+            }
+            syncChatPlaylist(accountId, chatId, selected.title)
         }
     }
 
@@ -858,7 +932,9 @@ class TdLibTelegramRepository @Inject constructor(
         var pagesScanned = 0
 
         // TDLib exposes the last known message even before history pagination catches up.
-        val latestMessage = runCatching { activeClient.send(TdApi.GetChat(selected.chatId)).lastMessage }.getOrNull()
+        val latestMessage = boundedChatRead(1_000L) {
+            activeClient.sendBound(TdApi.GetChat(selected.chatId)).lastMessage
+        }
         if (latestMessage != null && (checkpoint == null || latestMessage.id > checkpoint)) {
             processedMessageIds += latestMessage.id
             newestScanned = maxOf(newestScanned, latestMessage.id)

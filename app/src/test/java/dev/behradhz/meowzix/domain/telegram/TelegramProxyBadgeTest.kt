@@ -28,7 +28,7 @@ class TelegramProxyBadgeTest {
             telegramProxyConnectionLabel(false, TelegramConnectionStatus.CONNECTED))
         assertEquals("Waiting for network",
             telegramProxyConnectionLabel(true, TelegramConnectionStatus.WAITING_FOR_NETWORK))
-        assertEquals("Syncing Telegram…",
+        assertEquals("Updating Telegram connection…",
             telegramProxyConnectionLabel(true, TelegramConnectionStatus.UPDATING))
     }
 }
