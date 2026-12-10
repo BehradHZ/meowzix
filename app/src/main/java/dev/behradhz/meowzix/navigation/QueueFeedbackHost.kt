@@ -7,7 +7,13 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -29,14 +35,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.behradhz.meowzix.domain.playback.QueueActionFeedback
 import dev.behradhz.meowzix.domain.playback.QueueActionKind
 import dev.behradhz.meowzix.ui.components.GlassSurface
@@ -71,31 +82,94 @@ internal fun queueFeedbackBottomPaddingPx(
 ): Float = (rootBottomInWindow - anchorTopInWindow + gapPx)
     .coerceIn(0f, (availableHeightPx - feedbackHeightPx).coerceAtLeast(0f))
 
+internal data class ActionFeedbackPresentation(
+    val feedback: QueueActionFeedback? = null,
+    val visible: Boolean = false,
+)
+
+/** One subscriber survives changes of destination, keyboard and player expansion. */
+@Composable
+internal fun rememberActionFeedback(events: Flow<QueueActionFeedback>): ActionFeedbackPresentation {
+    var presentation by remember(events) { mutableStateOf(ActionFeedbackPresentation()) }
+    LaunchedEffect(events) {
+        events.collectLatest { event ->
+            presentation = ActionFeedbackPresentation(event, true)
+            delay(if (event.kind == QueueActionKind.SOURCE_DELETED) 5_000L else 2_000L)
+            presentation = ActionFeedbackPresentation(event, false)
+            delay(260L)
+            presentation = ActionFeedbackPresentation()
+        }
+    }
+    return presentation
+}
+
 /**
- * A single app-level subscriber survives the removal of the mini player during
- * Search/IME transitions. Dock and player bounds are measured in the same window.
+ * Measure the reserved feedback slot and dock before the weighted search results.
+ * The results can scroll, but cannot occupy the notification's space. Reserve the
+ * same height even when the slot is empty so showing feedback never jumps the list.
  */
 @Composable
+internal fun DockFeedbackStack(
+    hazeState: HazeState,
+    presentation: ActionFeedbackPresentation,
+    searchActive: Boolean,
+    showSearchPanel: Boolean,
+    reduceMotion: Boolean,
+    modifier: Modifier = Modifier,
+    searchPanel: @Composable () -> Unit,
+    dock: @Composable () -> Unit,
+) {
+    val slotHeight = with(LocalDensity.current) { 24.sp.toDp() + 24.dp }.coerceAtLeast(56.dp)
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (searchActive) {
+            Box(
+                Modifier.fillMaxWidth().height(slotHeight).clipToBounds()
+                    .testTag("search-feedback-slot"),
+                contentAlignment = Alignment.Center,
+            ) {
+                ActionFeedbackBanner(
+                    hazeState = hazeState,
+                    presentation = presentation,
+                    reduceMotion = reduceMotion,
+                    slide = false,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                )
+            }
+        }
+        if (showSearchPanel) {
+            Box(Modifier.fillMaxWidth().weight(1f, fill = false)) { searchPanel() }
+        }
+        dock()
+    }
+}
+
+/** Non-search feedback follows the measured dock/mini-player or the safe screen edge. */
+@Composable
 internal fun QueueFeedbackHost(
-    events: Flow<QueueActionFeedback>,
+    presentation: ActionFeedbackPresentation,
     hazeState: HazeState,
     controls: FloatingControlsTouchBounds,
     dockVisible: Boolean,
     miniPlayerVisible: Boolean,
     playerExpanded: Boolean,
+    searchActive: Boolean,
     reduceMotion: Boolean,
 ) {
-    var feedback by remember { mutableStateOf<QueueActionFeedback?>(null) }
-    var feedbackVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(events) {
-        events.collectLatest { event ->
-            feedback = event
-            feedbackVisible = true
-            delay(if (event.kind == QueueActionKind.SOURCE_DELETED) 5_000L else 1_550L)
-            feedbackVisible = false
-            delay(260L)
-            if (feedback == event) feedback = null
+    // Search has its own structural slot. The expanded player is above that slot.
+    if (searchActive && !playerExpanded) return
+    if (playerExpanded) {
+        Box(Modifier.fillMaxSize()) {
+            ActionFeedbackBanner(
+                hazeState, presentation, reduceMotion, slide = false,
+                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(horizontal = 30.dp, vertical = 10.dp),
+            )
         }
+        return
     }
 
     val density = LocalDensity.current
@@ -126,26 +200,49 @@ internal fun QueueFeedbackHost(
             feedbackHeightPx = with(density) { 48.dp.toPx() },
         )
 
-        AnimatedVisibility(
-            visible = feedbackVisible && feedback != null && !playerExpanded,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
+        ActionFeedbackBanner(
+            hazeState, presentation, reduceMotion, slide = true,
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .padding(horizontal = 30.dp)
-                .padding(bottom = with(density) { bottomPaddingPx.toDp() })
-                .testTag("queue-action-feedback"),
-            enter = slideInVertically(
-                animationSpec = tween(if (reduceMotion) 0 else 260, easing = FastOutSlowInEasing),
-                initialOffsetY = { if (reduceMotion) 0 else it / 2 },
-            ) + fadeIn(animationSpec = tween(if (reduceMotion) 0 else 180)),
-            exit = slideOutVertically(
-                animationSpec = tween(if (reduceMotion) 0 else 240, easing = FastOutSlowInEasing),
-                targetOffsetY = { if (reduceMotion) 0 else it / 2 },
-            ) + fadeOut(animationSpec = tween(if (reduceMotion) 0 else 170)),
-        ) {
-            feedback?.let { QueueActionFeedbackPill(hazeState = hazeState, feedback = it) }
-        }
+                .padding(bottom = with(density) { bottomPaddingPx.toDp() }),
+        )
     }
+}
+
+@Composable
+private fun ActionFeedbackBanner(
+    hazeState: HazeState,
+    presentation: ActionFeedbackPresentation,
+    reduceMotion: Boolean,
+    slide: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val fadeInSpec = fadeIn(animationSpec = tween(if (reduceMotion) 0 else 180))
+    val fadeOutSpec = fadeOut(animationSpec = tween(if (reduceMotion) 0 else 170))
+    AnimatedVisibility(
+        visible = presentation.visible && presentation.feedback != null,
+        modifier = modifier,
+        enter = if (slide && !reduceMotion) slideInVertically(
+            animationSpec = tween(260, easing = FastOutSlowInEasing),
+            initialOffsetY = { it / 2 },
+        ) + fadeInSpec else fadeInSpec,
+        exit = if (slide && !reduceMotion) slideOutVertically(
+            animationSpec = tween(240, easing = FastOutSlowInEasing),
+            targetOffsetY = { it / 2 },
+        ) + fadeOutSpec else fadeOutSpec,
+    ) {
+        presentation.feedback?.let { QueueActionFeedbackPill(hazeState, it) }
+    }
+}
+
+internal fun actionFeedbackText(feedback: QueueActionFeedback): String = when (feedback.kind) {
+    QueueActionKind.PLAY_NEXT -> "Playing next · ${feedback.trackTitle}"
+    QueueActionKind.ADD_TO_END -> "Added to queue · ${feedback.trackTitle}"
+    QueueActionKind.REMOVED -> "Removed from queue · ${feedback.trackTitle}"
+    QueueActionKind.CLEARED -> "Queue cleared"
+    QueueActionKind.SOURCE_DELETED -> "Deleted: ${feedback.trackTitle} · Next in 5s"
+    QueueActionKind.LIBRARY_ADDED -> "Added to Library · ${feedback.trackTitle}"
+    QueueActionKind.LIBRARY_REMOVED -> "Removed from Library · ${feedback.trackTitle}"
 }
 
 @Composable
@@ -153,16 +250,10 @@ private fun QueueActionFeedbackPill(
     hazeState: HazeState,
     feedback: QueueActionFeedback,
 ) {
-    val prefix = when (feedback.kind) {
-        QueueActionKind.PLAY_NEXT -> "Playing next"
-        QueueActionKind.ADD_TO_END -> "Added to queue"
-        QueueActionKind.REMOVED -> "Removed from queue"
-        QueueActionKind.CLEARED -> "Queue cleared"
-        QueueActionKind.SOURCE_DELETED -> "Deleted from Telegram"
-    }
     GlassSurface(
         hazeState = hazeState,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().testTag("queue-action-feedback")
+            .semantics { liveRegion = LiveRegionMode.Polite },
         shape = RoundedCornerShape(24.dp),
         fallbackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
         tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
@@ -179,12 +270,7 @@ private fun QueueActionFeedbackPill(
             )
             Spacer(Modifier.width(10.dp))
             Text(
-                text = when (feedback.kind) {
-                    QueueActionKind.CLEARED -> prefix
-                    QueueActionKind.SOURCE_DELETED ->
-                        "Deleted: ${feedback.trackTitle} · Next in 5s"
-                    else -> "$prefix · ${feedback.trackTitle}"
-                },
+                text = actionFeedbackText(feedback),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,

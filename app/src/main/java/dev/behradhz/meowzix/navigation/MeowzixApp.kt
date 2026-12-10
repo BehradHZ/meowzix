@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
@@ -218,6 +219,7 @@ fun MeowzixApp(
     val queueSelectionController = remember { ContextualSelectionController() }
     val playlistSelectionController = remember { ContextualSelectionController() }
     val playbackState by playerViewModel.state.collectAsStateWithLifecycle()
+    val actionFeedback = rememberActionFeedback(playerViewModel.queueActionFeedback)
     val playerBlocksBackgroundBack =
         playbackState.currentTrack != null && morphingPlayerState.blocksBackgroundBack
     val appearance by playerViewModel.appearanceSettings.collectAsStateWithLifecycle()
@@ -649,15 +651,19 @@ fun MeowzixApp(
         }
 
         // Search results and the dock share one IME/navigation-bar anchor, independent of focus.
-        Column(
+        DockFeedbackStack(
+            hazeState = hazeState,
+            presentation = actionFeedback,
+            searchActive = searchActive && !telegramAuthKeyboardVisible,
+            showSearchPanel = searchActive && searchScope == DockSearchScope.GLOBAL && searchQuery.isNotBlank(),
+            reduceMotion = reduceMotion,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                .then(if (searchActive) Modifier.windowInsetsPadding(WindowInsets.statusBars) else Modifier)
                 .padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (searchActive && searchScope == DockSearchScope.GLOBAL && searchQuery.isNotBlank()) {
+            searchPanel = {
                 // The root UI does not need to collect Queue updates when search is closed.
                 val queueState by playerViewModel.queueState.collectAsStateWithLifecycle()
                 DockSearchOverlay(
@@ -715,7 +721,8 @@ fun MeowzixApp(
                     },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                 )
-            }
+            },
+            dock = {
             Box(
                 Modifier.fillMaxWidth().onGloballyPositioned { coordinates ->
                     floatingTouchBounds.dockTopY = coordinates.boundsInWindow().top
@@ -773,12 +780,12 @@ fun MeowzixApp(
                 },
             )
             }
-        }
-
-        // The collapsed player must not cover the active keyboard or global search results.
-        val searchOccludesPlayer = searchActive && (
-            imeVisible || (searchScope == DockSearchScope.GLOBAL && searchQuery.isNotBlank())
+            },
         )
+
+        // The reserved search notification slot must never overlap the mini player,
+        // even while the search keyboard is hidden.
+        val searchOccludesPlayer = searchActive
         val playerOverlayVisible = !telegramAuthKeyboardVisible && playbackState.currentTrack != null &&
             (!searchOccludesPlayer || morphingPlayerState.targetExpanded)
         if (playerOverlayVisible) {
@@ -799,14 +806,16 @@ fun MeowzixApp(
             )
         }
 
-        // Keep feedback subscribed even when Search/IME removes the collapsed player.
+        // One presentation, positioned either in the search stack or above the floating controls.
         QueueFeedbackHost(
-            events = playerViewModel.queueActionFeedback,
+            presentation = actionFeedback,
             hazeState = hazeState,
             controls = floatingTouchBounds,
             dockVisible = !telegramAuthKeyboardVisible,
             miniPlayerVisible = playerOverlayVisible && !morphingPlayerState.targetExpanded,
-            playerExpanded = morphingPlayerState.targetExpanded || morphingPlayerState.blocksBackgroundBack,
+            playerExpanded = playerOverlayVisible &&
+                (morphingPlayerState.targetExpanded || morphingPlayerState.blocksBackgroundBack),
+            searchActive = searchActive && !telegramAuthKeyboardVisible,
             reduceMotion = reduceMotion,
         )
 

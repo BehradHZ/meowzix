@@ -26,6 +26,8 @@ import dev.behradhz.meowzix.domain.library.LocalLibraryRefreshResult
 import dev.behradhz.meowzix.domain.library.MusicLibraryRepository
 import dev.behradhz.meowzix.domain.library.QueueTrackStatus
 import dev.behradhz.meowzix.domain.playback.PlayableTrack
+import dev.behradhz.meowzix.domain.playback.QueueActionFeedbackBus
+import dev.behradhz.meowzix.domain.playback.QueueActionKind
 import dev.behradhz.meowzix.domain.playback.PlaybackCatalog
 import java.io.File
 import java.time.Instant
@@ -58,6 +60,7 @@ class LocalMusicLibraryRepository @Inject constructor(
     private val scanner: LocalMediaScanner,
     private val listeningHistory: dev.behradhz.meowzix.domain.history.ListeningHistoryRepository,
     private val searchIndexer: EffectiveTrackSearchIndexer,
+    private val actionFeedback: QueueActionFeedbackBus,
 ) : MusicLibraryRepository, PlaybackCatalog {
     private val artworkScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val artworkAttempts = ConcurrentHashMap.newKeySet<String>()
@@ -65,29 +68,33 @@ class LocalMusicLibraryRepository @Inject constructor(
     private val artworkDirectory = File(context.filesDir, "artwork")
     private var lastSuccessfulRefreshAtEpochMs: Long? = null
 
-    override suspend fun addToLibrary(trackId: UUID) {
-        dao.addToLibrary(trackId.toString())
-    }
+    override suspend fun addToLibrary(trackId: UUID) = updateLibraryMembership(listOf(trackId), added = true)
 
-    override suspend fun removeFromLibrary(trackId: UUID) {
-        dao.removeFromLibrary(trackId.toString())
-    }
+    override suspend fun removeFromLibrary(trackId: UUID) = updateLibraryMembership(listOf(trackId), added = false)
 
-    override suspend fun removeTracksFromLibrary(trackIds: List<UUID>) {
-        val ids = trackIds.distinct()
+    override suspend fun removeTracksFromLibrary(trackIds: List<UUID>) =
+        updateLibraryMembership(trackIds, added = false)
+
+    override suspend fun addTracksToLibrary(trackIds: List<UUID>) =
+        updateLibraryMembership(trackIds, added = true)
+
+    private suspend fun updateLibraryMembership(trackIds: List<UUID>, added: Boolean) {
+        val ids = trackIds.distinct().map(UUID::toString)
         if (ids.isEmpty()) return
-        database.withTransaction {
-            ids.chunked(400).forEach { chunk ->
-                dao.removeTracksFromLibrary(chunk.map(UUID::toString))
+        val label = database.withTransaction {
+            val title = ids.singleOrNull()?.let { dao.trackById(it)?.title }
+            var changed = 0
+            for (batch in ids.chunked(400)) {
+                changed += if (added) dao.addTracksToLibrary(batch) else dao.removeTracksFromLibrary(batch)
             }
+            if (changed == 0) null else title ?: if (changed == 1) "1 song" else "$changed songs"
         }
-    }
-
-    override suspend fun addTracksToLibrary(trackIds: List<UUID>) {
-        database.withTransaction {
-            trackIds.distinct().chunked(400).forEach { ids ->
-                dao.addTracksToLibrary(ids.map(UUID::toString))
-            }
+        // Emit only after the Room transaction commits, not when a menu is tapped.
+        if (label != null) {
+            actionFeedback.emit(
+                if (added) QueueActionKind.LIBRARY_ADDED else QueueActionKind.LIBRARY_REMOVED,
+                label,
+            )
         }
     }
 

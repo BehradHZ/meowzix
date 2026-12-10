@@ -12,6 +12,8 @@ enum class QueueActionKind {
     REMOVED,
     CLEARED,
     SOURCE_DELETED,
+    LIBRARY_ADDED,
+    LIBRARY_REMOVED,
 }
 
 data class QueueActionFeedback(

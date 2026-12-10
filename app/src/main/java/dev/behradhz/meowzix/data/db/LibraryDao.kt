@@ -316,11 +316,11 @@ interface LibraryDao {
     /** Hide this logical track without removing sources, favorites or user-owned media. */
     @Query("UPDATE tracks SET addedToLibrary = 0, hidden = 1 WHERE id = :trackId")
     suspend fun removeFromLibrary(trackId: String)
-    @Query("UPDATE tracks SET addedToLibrary = 0, hidden = 1 WHERE id IN (:trackIds)")
-    suspend fun removeTracksFromLibrary(trackIds: List<String>)
+    @Query("UPDATE tracks SET addedToLibrary = 0, hidden = 1 WHERE id IN (:trackIds) AND (addedToLibrary != 0 OR hidden != 1)")
+    suspend fun removeTracksFromLibrary(trackIds: List<String>): Int
 
-    @Query("UPDATE tracks SET addedToLibrary = 1, hidden = 0 WHERE id IN (:trackIds)")
-    suspend fun addTracksToLibrary(trackIds: List<String>)
+    @Query("UPDATE tracks SET addedToLibrary = 1, hidden = 0 WHERE id IN (:trackIds) AND (addedToLibrary != 1 OR hidden != 0)")
+    suspend fun addTracksToLibrary(trackIds: List<String>): Int
 
     @Query("SELECT * FROM tracks WHERE id = :id LIMIT 1")
     suspend fun trackById(id: String): TrackEntity?

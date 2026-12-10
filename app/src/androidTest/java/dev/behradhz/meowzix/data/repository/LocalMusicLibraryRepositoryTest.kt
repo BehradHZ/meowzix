@@ -14,6 +14,12 @@ import dev.behradhz.meowzix.data.localmedia.ScannedLocalTrack
 import dev.behradhz.meowzix.domain.library.LOCAL_PLAYLIST_ID
 import java.util.UUID
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CoroutineStart
+import dev.behradhz.meowzix.domain.playback.QueueActionFeedbackBus
+import dev.behradhz.meowzix.domain.playback.QueueActionKind
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -30,12 +36,14 @@ class LocalMusicLibraryRepositoryTest {
     private lateinit var database: MeowzixDatabase
     private lateinit var scanner: FakeLocalMediaScanner
     private lateinit var repository: LocalMusicLibraryRepository
+    private lateinit var actionFeedback: QueueActionFeedbackBus
 
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         database = Room.inMemoryDatabaseBuilder(context, MeowzixDatabase::class.java).build()
         scanner = FakeLocalMediaScanner()
+        actionFeedback = QueueActionFeedbackBus()
         repository = LocalMusicLibraryRepository(
             context,
             database,
@@ -44,12 +52,34 @@ class LocalMusicLibraryRepositoryTest {
             scanner,
             dev.behradhz.meowzix.test.NoOpListeningHistory(),
             EffectiveTrackSearchIndexer(database, database.libraryDao(), database.libraryToolsDao()),
+            actionFeedback,
         )
     }
 
     @After
     fun tearDown() {
         database.close()
+    }
+
+    @Test
+    fun libraryActionsEmitOneConfirmationPerCommittedChange() = runTest {
+        scanner.tracks = listOf(track(1, title = "First"), track(2, title = "Second"))
+        repository.refreshLocalMusic()
+        val songs = repository.observeTracks().first()
+        val first = songs.first()
+        val events = async(start = CoroutineStart.UNDISPATCHED) {
+            actionFeedback.events.take(3).toList()
+        }
+        repository.removeFromLibrary(first.id)
+        repository.removeFromLibrary(first.id) // No-op: must not emit a second success.
+        repository.removeFromLibrary(UUID.randomUUID()) // Missing row: no success.
+        repository.addToLibrary(first.id)
+        repository.removeTracksFromLibrary(songs.map { it.id } + first.id)
+        val received = events.await()
+        assertEquals(listOf(QueueActionKind.LIBRARY_REMOVED, QueueActionKind.LIBRARY_ADDED,
+            QueueActionKind.LIBRARY_REMOVED), received.map { it.kind })
+        assertEquals(listOf(first.title, first.title, "2 songs"), received.map { it.trackTitle })
+        assertTrue(repository.observeTracks().first().isEmpty())
     }
 
     @Test

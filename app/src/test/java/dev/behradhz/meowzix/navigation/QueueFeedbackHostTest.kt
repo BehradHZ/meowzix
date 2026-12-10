@@ -1,9 +1,23 @@
 package dev.behradhz.meowzix.navigation
 
 import org.junit.Assert.assertEquals
+import dev.behradhz.meowzix.domain.playback.QueueActionFeedback
+import dev.behradhz.meowzix.domain.playback.QueueActionKind
 import org.junit.Test
 
 class QueueFeedbackHostTest {
+    @Test fun libraryConfirmationsDescribeTheCommittedAction() {
+        assertEquals("Added to Library · Night Song", actionFeedbackText(
+            QueueActionFeedback(QueueActionKind.LIBRARY_ADDED, "Night Song"),
+        ))
+        assertEquals("Removed from Library · 3 songs", actionFeedbackText(
+            QueueActionFeedback(QueueActionKind.LIBRARY_REMOVED, "3 songs"),
+        ))
+        assertEquals("Added to queue · Night Song", actionFeedbackText(
+            QueueActionFeedback(QueueActionKind.ADD_TO_END, "Night Song"),
+        ))
+    }
+
     @Test fun regularDockAnchorsAboveMiniPlayer() {
         assertEquals(620f, queueFeedbackAnchorTopY(
             dockTopInWindow = 760f,

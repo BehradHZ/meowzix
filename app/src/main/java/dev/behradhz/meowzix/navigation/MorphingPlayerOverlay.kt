@@ -520,6 +520,7 @@ internal fun MorphingPlayerOverlay(
                             onGoToArtist(artist)
                         },
                         viewModel = viewModel,
+                        showStandaloneDeletionNotice = false,
                         onLyricsExpandedChange = { lyricsExpanded = it },
                         onInlineQueueExpandedChange = { inlineQueueExpanded = it },
                         onMoreActionsMenuExpandedChange = { moreActionsMenuOpen = it },

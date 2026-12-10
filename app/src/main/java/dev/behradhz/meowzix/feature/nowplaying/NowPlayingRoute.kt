@@ -141,6 +141,7 @@ import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filter
 
 /** Either vertical direction in the empty player gutters can dismiss inline Queue. */
 internal fun queueGutterDragFraction(dragY: Float, dragRangePx: Float): Float =
@@ -223,6 +224,7 @@ fun NowPlayingRoute(
     viewModel: NowPlayingViewModel = hiltViewModel(),
     lyricsViewModel: NowPlayingLyricsViewModel = hiltViewModel(),
     libraryTools: LibraryToolsViewModel = hiltViewModel(),
+    showStandaloneDeletionNotice: Boolean = true,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val queueState by viewModel.queueState.collectAsStateWithLifecycle()
@@ -276,14 +278,14 @@ fun NowPlayingRoute(
     }
 
     var deletedSourceNotice by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(viewModel) {
-        viewModel.queueActionFeedback.collectLatest { feedback ->
-            if (feedback.kind == QueueActionKind.SOURCE_DELETED) {
-                deletedSourceNotice =
-                    "\"${feedback.trackTitle}\" was deleted from Telegram. Skipping in 5 seconds."
-                delay(5_000L)
-                deletedSourceNotice = null
-            }
+    LaunchedEffect(viewModel, showStandaloneDeletionNotice) {
+        deletedSourceNotice = null
+        if (!showStandaloneDeletionNotice) return@LaunchedEffect
+        viewModel.queueActionFeedback.filter { it.kind == QueueActionKind.SOURCE_DELETED }.collectLatest { feedback ->
+            deletedSourceNotice =
+                "\"${feedback.trackTitle}\" was deleted from Telegram. Skipping in 5 seconds."
+            delay(5_000L)
+            deletedSourceNotice = null
         }
     }
 
