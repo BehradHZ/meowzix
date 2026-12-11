@@ -178,6 +178,32 @@ class PlayerActionsMenuTest {
         compose.runOnIdle { assertEquals(1, opened) }
     }
 
+    @Test fun mergedTrackOffersEveryChatAndUsesSelectedDestination() {
+        val id = UUID.randomUUID()
+        var selected by mutableStateOf<Long?>(null)
+        val chats = (1L..4L).map { TelegramTrackOrigin(it, "Chat $it", null) }
+        val origin = chats.first().copy(availableChatCount = chats.size, chatOptions = chats)
+        compose.setContent {
+            MeowzixTheme(darkTheme = true) {
+                PlayerActionsMenu(
+                    expanded = true, trackId = id,
+                    lyricsState = NowPlayingLyricsState(id, TrackLyrics(id)),
+                    lyricsExpanded = false, sleepTimerLabel = "Off",
+                    onDismiss = {}, onWhyThisSong = {}, onContinueVibe = {},
+                    onOpenLyrics = {}, onImportLrc = {}, onPasteLyrics = {}, onAdjustDelay = {},
+                    onSelectVersion = {}, onDeleteVersion = {},
+                    viewInChatOrigin = origin, onViewInChat = { error("Must select a specific chat") },
+                    onViewInChatSelection = { selected = it },
+                )
+            }
+        }
+        compose.onNodeWithTag("chat-avatar-deck", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("player-action-view-in-chat").performClick()
+        compose.onNodeWithTag("chat-source-4").assertExists()
+        compose.onNodeWithTag("chat-source-3").performClick()
+        compose.runOnIdle { assertEquals(3L, selected) }
+    }
+
     @Test fun removeSongMorphsIntoSelectionPanelAndRequiresConfirmation() {
         val id = UUID.randomUUID()
         var expanded by mutableStateOf(true)

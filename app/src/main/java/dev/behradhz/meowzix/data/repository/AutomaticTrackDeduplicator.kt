@@ -51,17 +51,35 @@ class AutomaticTrackDeduplicator @Inject constructor(
 
     data class ScanResult(val merged: Int, val remainingGroups: Int)
 
-    private fun canAbsorb(trackId: String): Boolean {
-        val id = java.util.UUID.fromString(trackId)
-        if (queue.queueState.value.items.any { it.id == id }) return false
-        val logical = progressiveQueue.snapshot() ?: return true
-        return logical.tracks.none { it.id == id } &&
-            id !in logical.pendingGeneratedIds && id !in logical.sourceTrackIds
+    /** Refresh a hash set only when the queue topology changes, not for every candidate. */
+    private inner class QueueGuard {
+        private var lastQueue: dev.behradhz.meowzix.domain.playback.QueueState? = null
+        private var lastLogical: dev.behradhz.meowzix.domain.playback.ProgressiveQueueSnapshot? = null
+        private var blocked = emptySet<java.util.UUID>()
+
+        fun canAbsorb(trackId: String): Boolean {
+            val current = queue.queueState.value
+            val logical = progressiveQueue.snapshot()
+            if (current !== lastQueue || logical !== lastLogical) {
+                blocked = buildSet {
+                    current.items.forEach { add(it.id) }
+                    logical?.let { snapshot ->
+                        snapshot.tracks.forEach { add(it.id) }
+                        addAll(snapshot.pendingGeneratedIds)
+                        addAll(snapshot.sourceTrackIds)
+                    }
+                }
+                lastQueue = current
+                lastLogical = logical
+            }
+            return java.util.UUID.fromString(trackId) !in blocked
+        }
     }
 
     /** User-triggered and automatic repair share one mutex and the same safety checks. */
     suspend fun scanExistingDuplicates(): ScanResult = withContext(Dispatchers.IO) {
         scanMutex.withLock {
+            val guard = QueueGuard()
             var merged = 0
             var changed: Boolean
             do {
@@ -69,7 +87,7 @@ class AutomaticTrackDeduplicator @Inject constructor(
                 val pairs = toolsDao.automaticDuplicatePairs()
                 for (pair in pairs) {
                     currentCoroutineContext().ensureActive()
-                    if (!canAbsorb(pair.mergedTrackId)) continue
+                    if (!guard.canAbsorb(pair.mergedTrackId)) continue
                     try {
                         // Persisted local SHA may be stale after an external edit.
                         if (pair.kind == "HASH" &&
@@ -77,7 +95,7 @@ class AutomaticTrackDeduplicator @Inject constructor(
                                 !hasVerifiedHash(pair.mergedTrackId, pair.contentKey))) continue
                         // A completed DB transaction must also finish its feedback/index repair.
                         val result = withContext(NonCancellable) {
-                            tools.mergeAutomatically(pair) { canAbsorb(pair.mergedTrackId) }
+                            tools.mergeAutomatically(pair) { guard.canAbsorb(pair.mergedTrackId) }
                         }
                         if (result != null) {
                             merged++

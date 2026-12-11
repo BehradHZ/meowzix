@@ -186,6 +186,25 @@ class TrackMergeIntegrationTest {
     }
 
     @Test
+    fun automaticMergeKeepsTheTrackOwningAnOfflineRecord() = runTest {
+        seedTelegramIdentities("same-account", "same-account")
+        val offline = DownloadRecordEntity(
+            id = "existing-download", trackId = mergedId.toString(), trackSourceId = "source-merged",
+            tdFileId = 1, status = "COMPLETED", downloadedBytes = 1234L, totalBytes = 1234L,
+            localPath = "/test/music.mp3", pinned = true, failureReason = null,
+            createdAtEpochMs = 1L, updatedAtEpochMs = 1L,
+        )
+        db.downloadDao().upsert(offline)
+        val pair = db.libraryToolsDao().automaticDuplicatePairs().single()
+        assertEquals(mergedId.toString(), pair.survivorTrackId)
+        assertEquals(survivorId.toString(), pair.mergedTrackId)
+        requireNotNull(repository.mergeAutomatically(pair) { true })
+        assertEquals(offline, db.downloadDao().byTrackId(mergedId.toString()))
+        assertEquals(null, db.downloadDao().byTrackId(survivorId.toString()))
+        assertEquals(setOf(101L, 202L), db.telegramDao().availableChatIdsForTrack("same-account", mergedId.toString()).toSet())
+    }
+
+    @Test
     fun automaticDiscoveryDoesNotMergeAcrossTelegramAccountsOrByMetadata() = runTest {
         seedTelegramIdentities("first-account", "other-account")
         val first = db.libraryDao().trackById(survivorId.toString())!!

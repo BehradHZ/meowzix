@@ -110,6 +110,32 @@ class TrackActionsMenuTest {
         compose.runOnIdle { assertEquals(1, opened) }
     }
 
+    @Test fun mergedTrackMorphsToAllChatDestinationsAndOpensSelectedChat() {
+        var selected by mutableStateOf<Long?>(null)
+        val chats = (1L..4L).map { TelegramTrackOrigin(it, "Chat $it", null) }
+        val origin = chats.first().copy(availableChatCount = chats.size, chatOptions = chats)
+        compose.setContent {
+            MeowzixTheme(darkTheme = true) {
+                TrackActionsMenu(
+                    expanded = true, title = "Merged song", artist = "Artist", favorite = false, isQueue = false,
+                    playlists = emptyList(), onDismiss = {}, onPrimary = {}, onAddToQueue = {},
+                    onFavorite = {}, onForward = {}, onGoToArtist = {}, onAddToPlaylist = {},
+                    onContinueVibe = {}, onEditMetadata = {}, onManageDuplicates = {}, onWhy = {},
+                    onViewInChat = { error("Must select a specific chat") }, viewInChatOrigin = origin,
+                    onViewInChatSelection = { selected = it },
+                )
+            }
+        }
+        compose.onNodeWithTag("chat-avatar-deck", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("chat-avatar-card-2", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("chat-avatar-card-3", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("View in Chats").assertExists()
+        compose.onNodeWithTag("track-action-row-view-in-chat").performClick()
+        compose.onNodeWithTag("chat-source-4").assertExists()
+        compose.onNodeWithTag("chat-source-2").performClick()
+        compose.runOnIdle { assertEquals(2L, selected) }
+    }
+
     @Test fun localOriginIsVisibleButDisabled() {
         var opened by mutableIntStateOf(0)
         compose.setContent {

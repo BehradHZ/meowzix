@@ -71,7 +71,8 @@ internal fun ChatAvatarDeck(origins: List<TelegramTrackOrigin>, size: Dp) {
             }
             ChatAvatar(origin.profilePhotoRef, origin.title, size,
                 modifier = Modifier.offset(x = (index * 11 + 3).dp).graphicsLayer { rotationZ = tilt }
-                    .border(1.dp, MaterialTheme.colorScheme.surface, shape),
+                    .border(1.dp, MaterialTheme.colorScheme.surface, shape)
+                    .testTag("chat-avatar-card-$index"),
                 shape = shape,
             )
         }

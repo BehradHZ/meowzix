@@ -445,8 +445,8 @@ class MigrationTest {
     @Test
     fun migrateTwentyFourToTwentyFiveAddsTelegramIdentityIndex() {
         val name = "migration-test-telegram-identity-v25"
-        helper.createDatabase(name, 24).use { db ->
-            MIGRATION_24_25.migrate(db)
+        helper.createDatabase(name, 24).close()
+        helper.runMigrationsAndValidate(name, 25, true, MIGRATION_24_25).use { db ->
             db.query("PRAGMA index_info('index_telegram_track_sources_accountId_tdPersistentFileId')").use { cursor ->
                 val columns = mutableListOf<String>()
                 while (cursor.moveToNext()) columns += cursor.getString(2)

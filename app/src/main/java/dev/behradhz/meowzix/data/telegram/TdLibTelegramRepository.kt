@@ -1282,6 +1282,7 @@ class TdLibTelegramRepository @Inject constructor(
                 val firstAccount = rows.firstOrNull()?.accountId
                 rows.filter { it.accountId == firstAccount }
             }
+        if (currentUserId?.toString() != accountId) return null
         val account = sources.firstOrNull()?.accountId ?: return null
         val snapshot = _musicSourceState.value
         val chats = if (snapshot.accountId == account) snapshot.chats.associateBy { it.chatId } else emptyMap()
@@ -1295,6 +1296,7 @@ class TdLibTelegramRepository @Inject constructor(
                 isProfileMusic = telegramSourceIsProfileMusic(source.messageId),
             )
         }
+        if (currentUserId?.toString() != accountId) return null
         val primary = origins.firstOrNull() ?: return null
         return if (origins.size == 1) primary else
             primary.copy(availableChatCount = origins.size, chatOptions = origins)
@@ -1341,7 +1343,8 @@ class TdLibTelegramRepository @Inject constructor(
         val accountId = currentUserId?.toString() ?: return null
         val source = telegramDao.telegramSourceForTrackInChat(accountId, chatId, trackId.toString()) ?: return null
         if (currentUserId?.toString() != accountId) return null
-        return messageLinkForSource(source)
+        val link = messageLinkForSource(source)
+        return link.takeIf { currentUserId?.toString() == accountId }
     }
 
     private suspend fun messageLinkForSource(source: TelegramTrackSourceEntity): String? {
