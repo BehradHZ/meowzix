@@ -60,6 +60,20 @@ interface TelegramDao {
         persistentFileId: String,
     ): List<String>
 
+    /** Prefer a visible existing identity; legacy duplicate rows must not create another track. */
+    @Query("""
+        SELECT s.trackId FROM telegram_track_sources tg
+        INNER JOIN track_sources s ON s.id = tg.trackSourceId
+        INNER JOIN tracks t ON t.id = s.trackId
+        WHERE tg.accountId = :accountId AND tg.tdPersistentFileId = :persistentFileId
+        ORDER BY t.hidden ASC, t.createdAtEpochMs ASC, t.id ASC
+        LIMIT 1
+    """)
+    suspend fun preferredTrackIdForPersistentTelegramFile(
+        accountId: String,
+        persistentFileId: String,
+    ): String?
+
     /** All playable occurrences, ordered for retry if a message disappears. */
     @Query("""
         SELECT tg.* FROM telegram_track_sources tg

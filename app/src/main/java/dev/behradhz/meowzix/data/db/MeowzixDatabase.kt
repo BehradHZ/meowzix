@@ -16,7 +16,7 @@ import androidx.room.TypeConverters
         TrackMetadataOverrideEntity::class, TrackMergeJournalEntity::class, RulePlaylistEntity::class,
         BackupUnresolvedReferenceEntity::class, LoudnessAnalysisEntity::class,
     ],
-    version = 24,
+    version = 25,
     exportSchema = true,
 )
 @TypeConverters(DbConverters::class)

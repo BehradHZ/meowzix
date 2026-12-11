@@ -24,11 +24,15 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
- * Reconcile already-imported exact duplicates, not metadata lookalikes. Only pairs with
- * no prior merge journal and no download/send records qualify. Never download for dedup.
- * Existing merge transaction/journal preserves all source and playlist links, history and undo.
+ * Reconcile already-imported exact duplicates, not metadata lookalikes. Keep tracks owning
+ * transfer records as survivors, and defer unsafe queue identities. Never download for dedup.
+ * Existing merge transaction/journal preserves source and playlist links, history and undo.
  */
 @Singleton
 class AutomaticTrackDeduplicator @Inject constructor(
@@ -38,9 +42,57 @@ class AutomaticTrackDeduplicator @Inject constructor(
     private val database: MeowzixDatabase,
     private val tools: RoomLibraryToolsRepository,
     private val queue: QueueRepository,
+    private val progressiveQueue: dev.behradhz.meowzix.domain.playback.ProgressiveQueue,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val initialized = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private val scanMutex = Mutex()
+
+    data class ScanResult(val merged: Int, val remainingGroups: Int)
+
+    private fun canAbsorb(trackId: String): Boolean {
+        val id = java.util.UUID.fromString(trackId)
+        if (queue.queueState.value.items.any { it.id == id }) return false
+        val logical = progressiveQueue.snapshot() ?: return true
+        return logical.tracks.none { it.id == id } &&
+            id !in logical.pendingGeneratedIds && id !in logical.sourceTrackIds
+    }
+
+    /** User-triggered and automatic repair share one mutex and the same safety checks. */
+    suspend fun scanExistingDuplicates(): ScanResult = withContext(Dispatchers.IO) {
+        scanMutex.withLock {
+            var merged = 0
+            var changed: Boolean
+            do {
+                changed = false
+                val pairs = toolsDao.automaticDuplicatePairs()
+                for (pair in pairs) {
+                    currentCoroutineContext().ensureActive()
+                    if (!canAbsorb(pair.mergedTrackId)) continue
+                    try {
+                        // Persisted local SHA may be stale after an external edit.
+                        if (pair.kind == "HASH" &&
+                            (!hasVerifiedHash(pair.survivorTrackId, pair.contentKey) ||
+                                !hasVerifiedHash(pair.mergedTrackId, pair.contentKey))) continue
+                        // A completed DB transaction must also finish its feedback/index repair.
+                        val result = withContext(NonCancellable) {
+                            tools.mergeAutomatically(pair) { canAbsorb(pair.mergedTrackId) }
+                        }
+                        if (result != null) {
+                            merged++
+                            changed = true
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // A conflicting edit or queued playback wins. Leave unsafe identities alone.
+                    }
+                }
+            } while (changed)
+            ScanResult(merged, toolsDao.remainingExactDuplicateGroups())
+        }
+    }
 
     @OptIn(kotlinx.coroutines.FlowPreview::class)
     fun initialize() {
@@ -50,26 +102,16 @@ class AutomaticTrackDeduplicator @Inject constructor(
             delay(3_000L)
             combine(
                 database.invalidationTracker.createFlow("tracks", "track_sources", "telegram_track_sources", "track_merge_journal", "download_records", "telegram_send_jobs"),
-                queue.queueState.map { it.items.isEmpty() }.distinctUntilChanged(),
-            ) { _, idle -> idle }
+                queue.queueState.map { state -> state.items.map { it.id }.toSet() }.distinctUntilChanged(),
+            ) { _, _ -> Unit }
                 .debounce(1_200L)
-                .map { idle -> if (idle) toolsDao.automaticDuplicatePairs() else emptyList() }
-                .distinctUntilChanged().collect { pairs ->
-                    for (pair in pairs) {
-                        if (queue.queueState.value.items.isNotEmpty()) break
-                        try {
-                            // Persisted local SHA may be stale after an external file edit.
-                            // Verify the actual readable bytes before merging an existing pair.
-                            if (pair.kind == "HASH" &&
-                                (!hasVerifiedHash(pair.survivorTrackId, pair.contentKey) ||
-                                    !hasVerifiedHash(pair.mergedTrackId, pair.contentKey))) continue
-                            tools.mergeAutomatically(pair) { queue.queueState.value.items.isEmpty() }
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
-                            // A conflicting edit or queued playback wins. Leave both identities intact.
-                        }
-                        delay(150L)
+                .collect {
+                    try {
+                        scanExistingDuplicates()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // The next invalidation or explicit scan can retry.
                     }
                 }
         }

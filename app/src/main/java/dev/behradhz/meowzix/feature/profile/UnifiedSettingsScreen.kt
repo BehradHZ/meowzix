@@ -146,6 +146,8 @@ fun UnifiedSettingsScreen(
     viewModel: UnifiedSettingsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val duplicateScanBusy by viewModel.duplicateScanBusy.collectAsStateWithLifecycle()
+    val duplicateScanStatus by viewModel.duplicateScanStatus.collectAsStateWithLifecycle()
     val feedbackRows by viewModel.activeFeedback.collectAsStateWithLifecycle()
     val telegramAuth by viewModel.telegramAuthState.collectAsStateWithLifecycle()
     val telegramSources by viewModel.telegramSourceState.collectAsStateWithLifecycle()
@@ -801,6 +803,19 @@ fun UnifiedSettingsScreen(
                 }
             }
             if (page == SettingsCategory.DATA) {
+                item(key = "library-maintenance") {
+                    SettingsGlassSection(hazeState, "Library maintenance", "Find exact duplicates", Icons.Rounded.Refresh) {
+                        SettingsActionRow(
+                            "Merge duplicates",
+                            duplicateScanStatus.ifBlank { "Merge verified copies without downloading audio. Ambiguous matches are left untouched." },
+                            Icons.Rounded.Refresh,
+                            if (duplicateScanBusy) "Scanning…" else "Scan",
+                            { viewModel.scanDuplicates() },
+                            enabled = !duplicateScanBusy,
+                            showSubtitle = true, subtitleMaxLines = 4,
+                        )
+                    }
+                }
                 item(key = "privacy") {
                         SettingsGlassSection(hazeState, "Privacy & history", "Your listening, under your control", Icons.Rounded.Shield) {
                             SettingsActionRow(

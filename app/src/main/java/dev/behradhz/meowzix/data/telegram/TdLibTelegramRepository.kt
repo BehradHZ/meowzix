@@ -1446,10 +1446,10 @@ class TdLibTelegramRepository @Inject constructor(
         persistentFileId: String?,
     ): String? {
         if (!persistentFileId.isNullOrBlank()) {
-            // Exact TDLib file identity is stronger than titles (often absent in documents).
-            // Ambiguous pre-existing duplicate canonical IDs are left untouched for safe review.
-            telegramDao.trackIdsForPersistentTelegramFile(accountId, persistentFileId)
-                .distinct().singleOrNull()?.let { return it }
+            // Exact identity is account-scoped and indexed. Never add a third canonical track
+            // merely because older imports already contain two copies.
+            telegramDao.preferredTrackIdForPersistentTelegramFile(accountId, persistentFileId)
+                ?.let { return it }
         }
         val artist = incoming.normalizedArtist ?: return null
         val candidates = libraryDao.matchingTracks(incoming.normalizedTitle, artist).map { track ->

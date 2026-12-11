@@ -16,6 +16,7 @@ import androidx.room.PrimaryKey
     indices = [
         Index("trackSourceId"),
         Index("chatId"),
+        Index(value = ["accountId", "tdPersistentFileId"]),
         Index(value = ["accountId", "chatId", "messageId"], unique = true),
     ],
 )

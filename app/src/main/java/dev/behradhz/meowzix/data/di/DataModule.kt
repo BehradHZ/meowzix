@@ -38,6 +38,7 @@ import dev.behradhz.meowzix.data.db.MIGRATION_20_21
 import dev.behradhz.meowzix.data.db.MIGRATION_21_22
 import dev.behradhz.meowzix.data.db.MIGRATION_22_23
 import dev.behradhz.meowzix.data.db.MIGRATION_23_24
+import dev.behradhz.meowzix.data.db.MIGRATION_24_25
 import dev.behradhz.meowzix.data.db.LoudnessAnalysisDao
 import dev.behradhz.meowzix.data.db.MeowzixDatabase
 import dev.behradhz.meowzix.data.db.PlaylistDao
@@ -153,6 +154,7 @@ object DatabaseModule {
                 MIGRATION_21_22,
                 MIGRATION_22_23,
                 MIGRATION_23_24,
+                MIGRATION_24_25,
             )
             .addCallback(TRACK_SEARCH_DATABASE_CALLBACK)
             .build()

@@ -110,7 +110,10 @@ class LibraryToolsViewModel @Inject constructor(
         viewModelScope.launch {
             _state.update { it.copy(busy = true, error = null) }
             runCatching { tools.unmerge(journalId) }
-                .onSuccess { refreshDuplicates(trackId) }
+                .onSuccess { undone ->
+                    if (undone) refreshDuplicates(trackId)
+                    else _state.update { it.copy(busy = false, error = "Undo the newest merge first.") }
+                }
                 .onFailure { error -> _state.update { it.copy(busy = false, error = error.message ?: "Unable to undo merge") } }
         }
     }

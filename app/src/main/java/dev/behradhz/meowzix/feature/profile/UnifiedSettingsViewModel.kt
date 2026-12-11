@@ -93,7 +93,33 @@ class UnifiedSettingsViewModel @Inject constructor(
     private val officialCommunity: dev.behradhz.meowzix.data.telegram.OfficialCommunityRepository,
     private val officialAnnouncementFeed: dev.behradhz.meowzix.data.telegram.OfficialAnnouncementFeed,
     library: MusicLibraryRepository,
+    private val deduplicator: dev.behradhz.meowzix.data.repository.AutomaticTrackDeduplicator,
 ) : ViewModel() {
+    private val _duplicateScanBusy = MutableStateFlow(false)
+    val duplicateScanBusy = _duplicateScanBusy.asStateFlow()
+    private val _duplicateScanStatus = MutableStateFlow("")
+    val duplicateScanStatus = _duplicateScanStatus.asStateFlow()
+
+    fun scanDuplicates() = launch {
+        if (_duplicateScanBusy.value) return@launch
+        _duplicateScanBusy.value = true
+        _duplicateScanStatus.value = "Checking library…"
+        try {
+            val result = deduplicator.scanExistingDuplicates()
+            _duplicateScanStatus.value = if (result.remainingGroups > 0) {
+                "Merged ${result.merged} tracks. ${result.remainingGroups} exact groups remain (queue, transfers, undo or unverifiable files)."
+            } else {
+                "Merged ${result.merged} tracks. No exact duplicate groups remain."
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            _duplicateScanStatus.value = "Scan interrupted. Some merges may already have completed."
+        } finally {
+            _duplicateScanBusy.value = false
+        }
+    }
+
     val researchEnrollment = research.enrollment.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val assignedResearchArm = research.assignedArm.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val researchSubmission = research.submission.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)

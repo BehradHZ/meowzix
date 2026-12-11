@@ -443,6 +443,19 @@ class MigrationTest {
     }
 
     @Test
+    fun migrateTwentyFourToTwentyFiveAddsTelegramIdentityIndex() {
+        val name = "migration-test-telegram-identity-v25"
+        helper.createDatabase(name, 24).use { db ->
+            MIGRATION_24_25.migrate(db)
+            db.query("PRAGMA index_info('index_telegram_track_sources_accountId_tdPersistentFileId')").use { cursor ->
+                val columns = mutableListOf<String>()
+                while (cursor.moveToNext()) columns += cursor.getString(2)
+                assertEquals(listOf("accountId", "tdPersistentFileId"), columns)
+            }
+        }
+    }
+
+    @Test
     fun migrateTwentyThreeToTwentyFourPreservesLegacyAudioAndInitializesRevisionState() {
         val name = "migration-test-acoustic-v24"
         helper.createDatabase(name, 23).use { db ->

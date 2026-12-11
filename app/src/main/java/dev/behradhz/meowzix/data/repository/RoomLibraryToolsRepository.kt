@@ -125,21 +125,28 @@ class RoomLibraryToolsRepository @Inject constructor(
     ): TrackMergeResult? {
         val committed = database.withTransaction {
             if (automatic != null &&
-                (!playbackIdle() || automatic !in toolsDao.automaticDuplicatePairs())) return@withTransaction null
+                (!playbackIdle() || !toolsDao.automaticPairAllowed(
+                    automatic.survivorTrackId, automatic.mergedTrackId, automatic.kind,
+                    automatic.accountId, automatic.contentKey,
+                ))) return@withTransaction null
             require(survivorTrackId != mergedTrackId) { "A track cannot be merged into itself" }
             val survivorId = survivorTrackId.toString()
             val mergedId = mergedTrackId.toString()
             val survivor = requireNotNull(libraryDao.trackById(survivorId)) { "Survivor track does not exist" }
             val merged = requireNotNull(libraryDao.trackById(mergedId)) { "Merged track does not exist" }
             require(!survivor.hidden && !merged.hidden) { "Only visible canonical tracks can be merged" }
-            val active = toolsDao.activeMergeJournal()
-            require(active.none { row ->
-                row.survivorTrackId in setOf(survivorId, mergedId) || row.mergedTrackId in setOf(survivorId, mergedId)
-            }) { "Nested or repeated merges must be undone before merging again" }
+            // A canonical survivor may absorb several independent duplicates. Never create
+            // an alias chain or absorb a survivor that still owns earlier undo snapshots.
+            val latestSurvivorMerge = toolsDao.latestActiveMergeForSurvivor(survivorId)
+            require(toolsDao.activeMergeForMerged(survivorId) == null &&
+                toolsDao.activeMergeForMerged(mergedId) == null &&
+                toolsDao.latestActiveMergeForSurvivor(mergedId) == null
+            ) { "Undo nested merges before merging these tracks" }
 
-            val evidence = duplicateCandidates(survivorTrackId).firstOrNull { it.track.id == mergedTrackId }?.evidence
-                ?: duplicateCandidates(mergedTrackId).firstOrNull { it.track.id == survivorTrackId }?.evidence
-                ?: error("Tracks are not a duplicate candidate pair")
+            val evidence = if (automatic != null) DuplicateEvidence.EXACT_CONTENT else
+                duplicateCandidates(survivorTrackId).firstOrNull { it.track.id == mergedTrackId }?.evidence
+                    ?: duplicateCandidates(mergedTrackId).firstOrNull { it.track.id == survivorTrackId }?.evidence
+                    ?: error("Tracks are not a duplicate candidate pair")
             require(evidence != DuplicateEvidence.SAME_TITLE_AND_ARTIST || confirmMetadataOnly) {
                 "Metadata-only duplicate merges require explicit confirmation"
             }
@@ -179,7 +186,8 @@ class RoomLibraryToolsRepository @Inject constructor(
                     survivorTrackId = survivorId,
                     mergedTrackId = mergedId,
                     snapshotJson = TrackMergeSnapshotCodec.encode(snapshot),
-                    createdAtEpochMs = now,
+                    // Strict ordering even when several merges share the same millisecond.
+                    createdAtEpochMs = maxOf(now, (latestSurvivorMerge?.createdAtEpochMs ?: 0L) + 1L),
                     reversedAtEpochMs = null,
                 ),
             )
@@ -229,6 +237,8 @@ class RoomLibraryToolsRepository @Inject constructor(
     private suspend fun unmergeLocked(journalId: UUID): Boolean {
         val journal = toolsDao.mergeJournal(journalId.toString()) ?: return false
         if (journal.reversedAtEpochMs != null) return false
+        // Snapshots restore survivor-level metadata and preferences; undo in reverse order.
+        if (toolsDao.latestActiveMergeForSurvivor(journal.survivorTrackId)?.id != journal.id) return false
         val snapshot = runCatching { TrackMergeSnapshotCodec.decode(journal.snapshotJson) }.getOrElse { return false }
         val survivorId = journal.survivorTrackId
         val mergedId = journal.mergedTrackId

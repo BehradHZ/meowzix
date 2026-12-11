@@ -58,6 +58,22 @@ class TelegramMultiSourceIntegrationTest {
         assertTrue(db.libraryDao().trackById(trackId)!!.favorite)
     }
 
+    @Test fun indexedLookupReusesExistingIdentityEvenWhenLegacyDuplicatesExist() = runTest {
+        seedTrack()
+        addOccurrence(10L)
+        val duplicateId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        val original = db.libraryDao().trackById(trackId)!!
+        db.libraryDao().upsertTrack(original.copy(id = duplicateId, createdAtEpochMs = 2L))
+        addOccurrence(20L)
+        db.libraryDao().moveSource("remote-20", duplicateId)
+        val telegram = db.telegramDao()
+        assertEquals(setOf(trackId, duplicateId), telegram.trackIdsForPersistentTelegramFile(account, "same-file").toSet())
+        assertEquals(trackId, telegram.preferredTrackIdForPersistentTelegramFile(account, "same-file"))
+        assertEquals(null, telegram.preferredTrackIdForPersistentTelegramFile("another-account", "same-file"))
+        db.libraryDao().upsertTrack(original.copy(hidden = true))
+        assertEquals(duplicateId, telegram.preferredTrackIdForPersistentTelegramFile(account, "same-file"))
+    }
+
     @Test fun deletingOneChatMessageLeavesOtherChatSourcesAvailable() = runTest {
         seedTrack()
         addOccurrence(10L)

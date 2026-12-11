@@ -155,6 +155,37 @@ class TrackMergeIntegrationTest {
     }
 
     @Test
+    fun automaticMergeOfThreeCopiesRetainsSourcesAndSupportsReverseOrderUndo() = runTest {
+        seedTelegramIdentities("same-account", "same-account")
+        val thirdId = UUID.fromString("ffffffff-ffff-ffff-ffff-ffffffffffff")
+        putTrack(thirdId, "Third", favorite = false, sourceId = "source-third")
+        val third = db.libraryDao().sourceById("source-third")!!
+        db.libraryDao().upsertSource(third.copy(
+            type = TrackSourceType.TELEGRAM_REMOTE,
+            availability = SourceAvailability.REMOTE_ONLY,
+            contentUri = null,
+            contentHashSha256 = null,
+        ))
+        db.telegramDao().upsertTelegramTrackSource(TelegramTrackSourceEntity(
+            trackSourceId = "source-third", accountId = "same-account", chatId = 303L, messageId = 124L,
+            tdFileId = 1, tdPersistentFileId = "same-remote-file", fileName = "song.mp3",
+            telegramTitle = "Song", telegramPerformer = "Artist", remoteRevisionKey = null,
+        ))
+        val pairs = db.libraryToolsDao().automaticDuplicatePairs()
+        assertEquals(2, pairs.size)
+        assertEquals(setOf(survivorId.toString()), pairs.map { it.survivorTrackId }.toSet())
+        val first = requireNotNull(repository.mergeAutomatically(pairs[0]) { true })
+        val second = requireNotNull(repository.mergeAutomatically(pairs[1]) { true })
+        assertEquals(setOf(101L, 202L, 303L), db.telegramDao().availableChatIdsForTrack("same-account", survivorId.toString()).toSet())
+        assertEquals(0, db.libraryToolsDao().remainingExactDuplicateGroups())
+        assertFalse(repository.unmerge(first.journalId))
+        assertTrue(repository.unmerge(second.journalId))
+        assertTrue(repository.unmerge(first.journalId))
+        assertEquals(1, db.libraryToolsDao().remainingExactDuplicateGroups())
+        assertTrue(db.libraryToolsDao().automaticDuplicatePairs().isEmpty())
+    }
+
+    @Test
     fun automaticDiscoveryDoesNotMergeAcrossTelegramAccountsOrByMetadata() = runTest {
         seedTelegramIdentities("first-account", "other-account")
         val first = db.libraryDao().trackById(survivorId.toString())!!

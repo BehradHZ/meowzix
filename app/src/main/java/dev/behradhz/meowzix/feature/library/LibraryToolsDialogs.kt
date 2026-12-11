@@ -151,7 +151,10 @@ private fun DuplicateManagementDialog(state: LibraryToolsUiState, viewModel: Lib
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text("Merge from this version", style = MaterialTheme.typography.bodyMedium)
-                            TextButton(enabled = !state.busy, onClick = { viewModel.undoMerge(merge.id) }) { Text("Undo") }
+                            val isLatest = relevantMerges.firstOrNull()?.id == merge.id
+                            TextButton(enabled = !state.busy && isLatest, onClick = { viewModel.undoMerge(merge.id) }) {
+                                Text(if (isLatest) "Undo" else "Undo newer first")
+                            }
                         }
                     }
                 }
