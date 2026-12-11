@@ -97,10 +97,11 @@ internal data class TrackChatLinkActions(
     val open: (String) -> Unit,
     val originLookup: suspend (UUID) -> TelegramTrackOrigin? = { null },
     val refreshOrigin: suspend (UUID) -> TelegramTrackOrigin? = { null },
+    val lookupInChat: suspend (UUID, Long) -> String? = { _, _ -> null },
 )
 internal val LocalTrackChatLinkActions = staticCompositionLocalOf<TrackChatLinkActions?> { null }
 
-internal enum class TrackActionsPage { ACTIONS, PLAYLISTS, REMOVE }
+internal enum class TrackActionsPage { ACTIONS, PLAYLISTS, REMOVE, CHATS }
 
 /** Compact popup anchored to the calling track's overflow button in Library and Queue. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -134,8 +135,11 @@ internal fun TrackActionsMenu(
     onRemoveFromLocations: ((offline: Boolean, library: Boolean) -> Unit)? = null,
     canRemoveOffline: Boolean = false,
     canRemoveFromLibrary: Boolean = true,
+    onViewInChatSelection: ((Long) -> Unit)? = null,
 ) {
     var page by remember(title, artist, isQueue) { mutableStateOf(TrackActionsPage.ACTIONS) }
+    val chatOptions = viewInChatOrigin?.chatOptions.orEmpty()
+    val canPickChats = chatOptions.size > 1 && onViewInChatSelection != null
     var removeOffline by remember(title, artist, isQueue) { mutableStateOf(false) }
     var removeLibrary by remember(title, artist, isQueue) { mutableStateOf(false) }
     LaunchedEffect(expanded) {
@@ -179,7 +183,11 @@ internal fun TrackActionsMenu(
             transitionSpec = { fadeIn() togetherWith fadeOut() },
             label = "track-action-page",
         ) { activePage ->
-            if (activePage == TrackActionsPage.PLAYLISTS) {
+            if (activePage == TrackActionsPage.CHATS) {
+                ChatSourcePicker(chatOptions, { page = TrackActionsPage.ACTIONS }) { chatId ->
+                    onDismiss(); onViewInChatSelection?.invoke(chatId)
+                }
+            } else if (activePage == TrackActionsPage.PLAYLISTS) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = { page = TrackActionsPage.ACTIONS }) {
@@ -375,11 +383,12 @@ internal fun TrackActionsMenu(
                         onViewInChat?.let { open ->
                             ActionLine(
                                 Icons.Rounded.OpenInNew,
-                                if (viewInChatOrigin?.isProfileMusic == true) "View Profile" else "View in Chat",
+                                if (canPickChats) "View in Chats" else if (viewInChatOrigin?.isProfileMusic == true) "View Profile" else "View in Chat",
                                 chatOrigin = viewInChatOrigin, showChatAvatar = true,
+                                trailing = canPickChats,
                                 actionTag = "track-action-row-view-in-chat",
                             ) {
-                                onDismiss(); open()
+                                if (canPickChats) page = TrackActionsPage.CHATS else { onDismiss(); open() }
                             }
                         }
                     }
@@ -526,7 +535,8 @@ private fun ActionLine(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (showChatAvatar) {
-            ChatAvatar(
+            val origins = chatOrigin?.chatOptions.orEmpty()
+            if (origins.size > 1) ChatAvatarDeck(origins, 24.dp) else ChatAvatar(
                 artworkRef = chatOrigin?.profilePhotoRef,
                 description = chatOrigin?.title ?: "Telegram chat",
                 size = 24.dp,

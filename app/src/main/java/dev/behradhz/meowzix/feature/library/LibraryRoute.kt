@@ -107,6 +107,7 @@ fun LibraryRoute(
             lookup = libraryTools::telegramMessageLink,
             originLookup = libraryTools::telegramChatOrigin,
             refreshOrigin = libraryTools::refreshTelegramChatOrigin,
+            lookupInChat = libraryTools::telegramMessageLinkInChat,
             open = { link ->
                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(link))
                     .addCategory(Intent.CATEGORY_BROWSABLE)

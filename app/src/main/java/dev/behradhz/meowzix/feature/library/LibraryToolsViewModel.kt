@@ -46,6 +46,7 @@ class LibraryToolsViewModel @Inject constructor(
     fun openDuplicates(trackId: UUID) = load(trackId, LibraryToolsPanel.DUPLICATES)
 
     suspend fun telegramMessageLink(trackId: UUID): String? = telegramRepository.messageLinkForTrack(trackId)
+    suspend fun telegramMessageLinkInChat(trackId: UUID, chatId: Long): String? = telegramRepository.messageLinkForTrackInChat(trackId, chatId)
     suspend fun telegramChatOrigin(trackId: UUID): TelegramTrackOrigin? = telegramRepository.chatOriginForTrack(trackId)
     suspend fun refreshTelegramChatOrigin(trackId: UUID): TelegramTrackOrigin? =
         telegramRepository.refreshChatOriginForTrack(trackId)

@@ -124,6 +124,10 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.behradhz.meowzix.R
 import dev.behradhz.meowzix.domain.telegram.TelegramAnnouncement
+import dev.behradhz.meowzix.feature.library.HomeTrackChatMenu
+import dev.behradhz.meowzix.feature.library.LibraryToolsViewModel
+import dev.behradhz.meowzix.feature.library.TrackChatLinkActions
+import dev.behradhz.meowzix.feature.library.openTelegramLink
 import dev.behradhz.meowzix.core.model.Track
 import dev.behradhz.meowzix.core.permissions.AudioPermission
 import dev.behradhz.meowzix.domain.library.PlaylistSummary
@@ -150,6 +154,7 @@ fun HomeRoute(
     isTelegramStatusInitializing: Boolean = false,
     onConnectTelegram: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
+    libraryTools: LibraryToolsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val announcementViewModel: HomeAnnouncementViewModel = hiltViewModel()
@@ -303,6 +308,13 @@ fun HomeRoute(
                                 onPlay = { track -> viewModel.playFromHome(track.id) },
                                 onPlayNext = { track -> viewModel.playNext(track.id) },
                                 onAddToQueue = { track -> viewModel.addToQueue(track.id) },
+                                chatActions = TrackChatLinkActions(
+                                    lookup = libraryTools::telegramMessageLink,
+                                    originLookup = libraryTools::telegramChatOrigin,
+                                    refreshOrigin = libraryTools::refreshTelegramChatOrigin,
+                                    lookupInChat = libraryTools::telegramMessageLinkInChat,
+                                    open = { link -> openTelegramLink(context, link) },
+                                ),
                             )
                         }
                     }
@@ -956,6 +968,7 @@ private fun RecentGlassList(
     onPlay: (Track) -> Unit,
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
+    chatActions: TrackChatLinkActions,
 ) {
     Column {
         HomeSectionHeading(
@@ -1009,11 +1022,7 @@ private fun RecentGlassList(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Icon(
-                                Icons.Rounded.PlayArrow,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.70f),
-                            )
+                            HomeTrackChatMenu(track.id, chatActions)
                         }
                     }
                     }

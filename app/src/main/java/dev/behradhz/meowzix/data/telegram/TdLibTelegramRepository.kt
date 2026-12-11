@@ -1276,47 +1276,56 @@ class TdLibTelegramRepository @Inject constructor(
     }
 
     override suspend fun chatOriginForTrack(trackId: UUID): TelegramTrackOrigin? {
-        val id = trackId.toString()
-        val source = currentUserId?.toString()?.let { telegramDao.telegramSourceForTrack(it, id) }
-            ?: telegramDao.telegramSourceForAnyAccountTrack(id) ?: return null
-        // A single indexed Room read, then an in-memory snapshot. No GetChat and no photo download.
-        val chat = _musicSourceState.value.chats.firstOrNull { it.chatId == source.chatId }
-        return TelegramTrackOrigin(
-            chatId = source.chatId,
-            title = chat?.title ?: telegramDao.selectedSource(source.accountId, source.chatId)?.title ?: "Telegram chat",
-            profilePhotoRef = chat?.profilePhotoRef,
-            isProfileMusic = telegramSourceIsProfileMusic(source.messageId),
-            availableChatCount = telegramDao.availableChatIdsForTrack(source.accountId, id).size,
-        )
+        val accountId = currentUserId?.toString()
+        val sources = if (accountId != null) telegramDao.telegramSourcesForTrack(accountId, trackId.toString())
+            else telegramDao.telegramSourcesForAnyAccountTrack(trackId.toString()).let { rows ->
+                val firstAccount = rows.firstOrNull()?.accountId
+                rows.filter { it.accountId == firstAccount }
+            }
+        val account = sources.firstOrNull()?.accountId ?: return null
+        val snapshot = _musicSourceState.value
+        val chats = if (snapshot.accountId == account) snapshot.chats.associateBy { it.chatId } else emptyMap()
+        val titles = telegramDao.selectedSources(account).associate { it.chatId to it.title }
+        val origins = sources.distinctBy { it.chatId }.map { source ->
+            val chat = chats[source.chatId]
+            TelegramTrackOrigin(
+                chatId = source.chatId,
+                title = chat?.title ?: titles[source.chatId] ?: "Telegram chat ${source.chatId}",
+                profilePhotoRef = chat?.profilePhotoRef,
+                isProfileMusic = telegramSourceIsProfileMusic(source.messageId),
+            )
+        }
+        val primary = origins.firstOrNull() ?: return null
+        return if (origins.size == 1) primary else
+            primary.copy(availableChatCount = origins.size, chatOptions = origins)
     }
 
     override suspend fun refreshChatOriginForTrack(trackId: UUID): TelegramTrackOrigin? {
-        // The UI receives the quick Room/StateFlow snapshot before requesting a photo.
-        // TDLib/photo IO happens only for the selected open menu.
         val origin = chatOriginForTrack(trackId) ?: return null
-        if (origin.profilePhotoRef != null) return origin
-        val activeClient = client.takeIf { _authState.value.step == TelegramAuthStep.Ready }
-            ?: return origin
-        val chat = try {
-            activeClient.send(TdApi.GetChat(origin.chatId))
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            return origin
+        val accountId = currentUserId ?: return origin
+        val activeClient = client.takeIf { _authState.value.step == TelegramAuthStep.Ready } ?: return origin
+        // At most three avatar requests, and only while a menu is open.
+        val refreshed = origin.chatOptions.ifEmpty { listOf(origin) }.mapIndexed { index, item ->
+            if (index >= 3 || item.profilePhotoRef != null || currentUserId != accountId) item
+            else {
+                val chat = try { activeClient.send(TdApi.GetChat(item.chatId)) }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { null }
+                if (chat == null || currentUserId != accountId) item else {
+                    val photo = resolveChatPhotoRef(activeClient, chat)
+                    val updated = item.copy(title = chat.title.takeIf(String::isNotBlank) ?: item.title, profilePhotoRef = photo)
+                    _musicSourceState.update { state ->
+                        if (currentUserId != accountId) state else state.copy(chats = state.chats.map { cached ->
+                            if (cached.chatId == item.chatId) cached.copy(title = updated.title, profilePhotoRef = photo ?: cached.profilePhotoRef)
+                            else cached
+                        })
+                    }
+                    updated
+                }
+            }
         }
-        val photoRef = resolveChatPhotoRef(activeClient, chat)
-        val refreshed = origin.copy(
-            title = chat.title.takeIf(String::isNotBlank) ?: origin.title,
-            profilePhotoRef = photoRef,
-        )
-        _musicSourceState.update { state ->
-            state.copy(chats = state.chats.map { item ->
-                if (item.chatId == origin.chatId) item.copy(
-                    title = refreshed.title, profilePhotoRef = photoRef ?: item.profilePhotoRef,
-                ) else item
-            })
-        }
-        return refreshed
+        return if (refreshed.size == 1) refreshed.first() else
+            refreshed.first().copy(availableChatCount = refreshed.size, chatOptions = refreshed)
     }
 
     override suspend fun messageLinkForTrack(trackId: UUID): String? {
@@ -1325,7 +1334,17 @@ class TdLibTelegramRepository @Inject constructor(
         val source = currentUserId?.toString()?.let { accountId ->
             telegramDao.telegramSourceForTrack(accountId, trackId.toString())
         } ?: telegramDao.telegramSourceForAnyAccountTrack(trackId.toString()) ?: return null
+        return messageLinkForSource(source)
+    }
 
+    override suspend fun messageLinkForTrackInChat(trackId: UUID, chatId: Long): String? {
+        val accountId = currentUserId?.toString() ?: return null
+        val source = telegramDao.telegramSourceForTrackInChat(accountId, chatId, trackId.toString()) ?: return null
+        if (currentUserId?.toString() != accountId) return null
+        return messageLinkForSource(source)
+    }
+
+    private suspend fun messageLinkForSource(source: TelegramTrackSourceEntity): String? {
         val activeClient = client.takeIf {
             currentUserId?.toString() == source.accountId &&
                 _authState.value.step == TelegramAuthStep.Ready

@@ -370,7 +370,7 @@ private fun LibraryTrackRowContent(
                 null
             }
             // Show the action immediately; hydrate only this open menu's avatar on demand.
-            if (chatOrigin != null && chatOrigin?.profilePhotoRef == null) {
+            if (chatOrigin?.needsChatAvatarRefresh() == true) {
                 val refreshed = try {
                     chatLinkActions?.refreshOrigin?.invoke(track.id)
                 } catch (cancel: kotlinx.coroutines.CancellationException) {
@@ -515,6 +515,7 @@ private fun LibraryTrackRowContent(
                             }
                         } else null,
                         viewInChatOrigin = chatOrigin,
+                        onViewInChatSelection = { chatId -> menuActionScope.launch { chatLinkActions?.openChat(context, track.id, chatId) } },
                         isLocalSource = chatOriginLoaded && chatOrigin == null,
                         onGoToArtist = onGoToArtist,
                         onAddToPlaylist = onAddToPlaylist,

@@ -126,6 +126,8 @@ import dev.behradhz.meowzix.feature.telegram.TelegramForwardSheet
 import dev.behradhz.meowzix.feature.library.LibraryToolsViewModel
 import dev.behradhz.meowzix.feature.library.LocalTrackChatLinkActions
 import dev.behradhz.meowzix.feature.library.TrackChatLinkActions
+import dev.behradhz.meowzix.feature.library.needsChatAvatarRefresh
+import dev.behradhz.meowzix.feature.library.openChat
 import dev.behradhz.meowzix.feature.queue.PlayerInlineQueue
 import dev.behradhz.meowzix.feature.queue.QueueViewModel
 import dev.behradhz.meowzix.ui.components.GlassSurface
@@ -312,6 +314,7 @@ fun NowPlayingRoute(
             lookup = libraryTools::telegramMessageLink,
             originLookup = libraryTools::telegramChatOrigin,
             refreshOrigin = libraryTools::refreshTelegramChatOrigin,
+            lookupInChat = libraryTools::telegramMessageLinkInChat,
             open = { link ->
                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(link))
                     .addCategory(Intent.CATEGORY_BROWSABLE)
@@ -1470,6 +1473,7 @@ private fun PlayerHeader(
     var draggedSpeedRequest by remember { mutableIntStateOf(0) }
     var draggedTimerRequest by remember { mutableIntStateOf(0) }
     var draggedRemoveRequest by remember { mutableIntStateOf(0) }
+    var draggedChatRequest by remember { mutableIntStateOf(0) }
     var triggerBounds by remember { mutableStateOf(Rect.Zero) }
     val actionBounds = remember { mutableStateMapOf<Int, Rect>() }
     val chatActions = LocalTrackChatLinkActions.current
@@ -1490,7 +1494,7 @@ private fun PlayerHeader(
             } catch (_: Exception) {
                 null
             }
-            if (viewInChatOrigin != null && viewInChatOrigin?.profilePhotoRef == null) {
+            if (viewInChatOrigin?.needsChatAvatarRefresh() == true) {
                 val refreshed = try {
                     chatActions?.refreshOrigin?.invoke(currentTrackId)
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -1627,8 +1631,10 @@ private fun PlayerHeader(
                                         4 -> { draggedLyricsRequest++ }
                                         6 -> { draggedRemoveRequest++ }
                                         5 -> {
-                                            menuExpanded = false
-                                            if (chatActions != null && viewInChatOrigin != null) openChatMessage()
+                                            if (viewInChatOrigin?.chatOptions.orEmpty().size > 1) draggedChatRequest++ else {
+                                                menuExpanded = false
+                                                if (chatActions != null && viewInChatOrigin != null) openChatMessage()
+                                            }
                                         }
                                         // A short drag just opens the menu; user can tap to select.
                                     }
@@ -1674,6 +1680,8 @@ private fun PlayerHeader(
                     onContinueVibe = onContinueVibe,
                     onViewInChat = if (chatActions != null && viewInChatOrigin != null) ::openChatMessage else null,
                     viewInChatOrigin = viewInChatOrigin,
+                    onViewInChatSelection = { chatId -> menuActionScope.launch { chatActions?.openChat(menuContext, currentTrackId, chatId) } },
+                    draggedChatRequest = draggedChatRequest,
                     isLocalSource = chatOriginLoaded && viewInChatOrigin == null,
                     canRemoveOffline = canRemoveOffline,
                     onRemoveFromLocations = onRemoveFromLocations,

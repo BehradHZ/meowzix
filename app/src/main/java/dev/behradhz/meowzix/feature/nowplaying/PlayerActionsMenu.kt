@@ -79,6 +79,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
 import dev.behradhz.meowzix.domain.playback.SleepTimerState
 import dev.behradhz.meowzix.domain.telegram.TelegramTrackOrigin
+import dev.behradhz.meowzix.feature.library.ChatAvatarDeck
+import dev.behradhz.meowzix.feature.library.ChatSourcePicker
 import dev.behradhz.meowzix.ui.components.ChatAvatar
 import dev.behradhz.meowzix.feature.telegram.ForwardOptionPill
 import dev.behradhz.meowzix.feature.recommendation.RecommendationActionsViewModel
@@ -99,7 +101,7 @@ internal fun draggedPlayerAction(screenPoint: Offset, rowBounds: Map<Int, Rect>,
             screenPoint.x <= rect.right + horizontalTolerancePx
     }?.key
 
-internal enum class PlayerActionsPage { ACTIONS, WHY_THIS_SONG, LYRICS, PLAYBACK_SPEED, SLEEP_TIMER, REMOVE }
+internal enum class PlayerActionsPage { ACTIONS, WHY_THIS_SONG, LYRICS, PLAYBACK_SPEED, SLEEP_TIMER, REMOVE, CHATS }
 
 /** Two-page anchored glass popup, matching Library's track-actions menu. */
 @Composable
@@ -148,8 +150,15 @@ internal fun PlayerActionsMenu(
     isLocalSource: Boolean = false,
     canRemoveOffline: Boolean = false,
     onRemoveFromLocations: ((offline: Boolean, fromLibrary: Boolean) -> Unit)? = null,
+    onViewInChatSelection: ((Long) -> Unit)? = null,
+    draggedChatRequest: Int = 0,
 ) {
     var page by remember(trackId) { mutableStateOf(PlayerActionsPage.ACTIONS) }
+    val chatOptions = viewInChatOrigin?.chatOptions.orEmpty()
+    val canPickChats = chatOptions.size > 1 && onViewInChatSelection != null
+    LaunchedEffect(draggedChatRequest) {
+        if (draggedChatRequest > 0 && canPickChats) page = PlayerActionsPage.CHATS
+    }
     var removeOffline by remember(trackId) { mutableStateOf(false) }
     var removeLibrary by remember(trackId) { mutableStateOf(false) }
     var pendingDelete by remember(trackId) { mutableStateOf<LyricsVersion?>(null) }
@@ -239,6 +248,9 @@ internal fun PlayerActionsMenu(
                 label = "player-actions-page",
             ) { currentPage ->
                 when (currentPage) {
+                PlayerActionsPage.CHATS -> ChatSourcePicker(chatOptions, { page = PlayerActionsPage.ACTIONS }) { chatId ->
+                    onDismiss(); onViewInChatSelection?.invoke(chatId)
+                }
                 PlayerActionsPage.ACTIONS -> {
                     Column(
                         modifier = Modifier.fillMaxWidth()
@@ -302,14 +314,17 @@ internal fun PlayerActionsMenu(
                             onViewInChat?.let { open ->
                                 PlayerMenuOptionRow(
                                     icon = Icons.Rounded.OpenInNew,
-                                    title = if (viewInChatOrigin?.isProfileMusic == true) "View Profile" else "View in Chat",
-                                    subtitle = viewInChatOrigin?.title,
+                                    title = if (canPickChats) "View in Chats" else if (viewInChatOrigin?.isProfileMusic == true) "View Profile" else "View in Chat",
+                                    subtitle = if (canPickChats) "Available in ${chatOptions.size} chats" else viewInChatOrigin?.title,
                                     showChatAvatar = true,
                                     chatAvatarRef = viewInChatOrigin?.profilePhotoRef,
+                                    chatOrigins = chatOptions,
                                     actionTag = "player-action-view-in-chat",
                                     highlighted = draggedAction == 5,
                                     onBoundsChanged = { onActionBoundsChanged(5, it) },
-                                    onClick = { onDismiss(); open() },
+                                    onClick = {
+                                        if (canPickChats) page = PlayerActionsPage.CHATS else { onDismiss(); open() }
+                                    },
                                 )
                             }
                         }
@@ -729,6 +744,7 @@ private fun PlayerMenuOptionRow(
     switchChecked: Boolean? = null,
     showChatAvatar: Boolean = false,
     chatAvatarRef: String? = null,
+    chatOrigins: List<TelegramTrackOrigin> = emptyList(),
     actionTag: String = "player-action-" + title.lowercase().replace(' ', '-').replace("?", ""),
     switchEnabled: Boolean = true,
     enabled: Boolean = true,
@@ -760,11 +776,12 @@ private fun PlayerMenuOptionRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            modifier = Modifier.size(40.dp)
+            modifier = Modifier.size(width = if (showChatAvatar && chatOrigins.size > 1) 60.dp else 40.dp, height = 40.dp)
                 .background(colors.primary.copy(alpha = 0.12f), RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            if (showChatAvatar) {
+            if (showChatAvatar && chatOrigins.size > 1) ChatAvatarDeck(chatOrigins, 32.dp)
+            else if (showChatAvatar) {
                 ChatAvatar(
                     artworkRef = chatAvatarRef,
                     description = subtitle ?: "Telegram chat",

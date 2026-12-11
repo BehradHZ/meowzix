@@ -56,6 +56,7 @@ data class TelegramTrackOrigin(
     val profilePhotoRef: String?,
     val isProfileMusic: Boolean = false,
     val availableChatCount: Int = 1,
+    val chatOptions: List<TelegramTrackOrigin> = emptyList(),
 )
 
 data class TelegramChatSummary(
@@ -203,6 +204,7 @@ interface TelegramRepository {
         error("Manual Telegram source refresh is unavailable.")
     /** URL/deep link for the source message, or null for tracks without Telegram sources. */
     suspend fun messageLinkForTrack(trackId: UUID): String? = null
+    suspend fun messageLinkForTrackInChat(trackId: UUID, chatId: Long): String? = null
     /** Fast local source lookup; profile-photo resolution uses existing chat snapshots only. */
     suspend fun chatOriginForTrack(trackId: UUID): TelegramTrackOrigin? = null
     /** On-demand avatar refresh only for an open menu, not Library row binding. */

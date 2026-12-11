@@ -6,6 +6,8 @@ import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import dev.behradhz.meowzix.feature.library.LocalTrackChatLinkActions
 import dev.behradhz.meowzix.feature.library.TrackChatLinkActions
+import dev.behradhz.meowzix.feature.library.needsChatAvatarRefresh
+import dev.behradhz.meowzix.feature.library.openChat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -199,6 +201,7 @@ fun QueueRoute(
             lookup = libraryTools::telegramMessageLink,
             originLookup = libraryTools::telegramChatOrigin,
             refreshOrigin = libraryTools::refreshTelegramChatOrigin,
+            lookupInChat = libraryTools::telegramMessageLinkInChat,
             open = { link ->
                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(link))
                     .addCategory(Intent.CATEGORY_BROWSABLE)
@@ -1588,13 +1591,13 @@ private fun SwipeableQueueItem(
     val chatActions = LocalTrackChatLinkActions.current
     var menuExpanded by remember { mutableStateOf(false) }
     LaunchedEffect(interactionEnabled) { if (!interactionEnabled) menuExpanded = false }
-    var chatLink by remember(item.id) { mutableStateOf<String?>(null) }
+    val chatMenuScope = rememberCoroutineScope()
+    val chatMenuContext = LocalContext.current
     var chatOrigin by remember(item.id) {
         mutableStateOf<dev.behradhz.meowzix.domain.telegram.TelegramTrackOrigin?>(null)
     }
     var chatOriginLoaded by remember(item.id) { mutableStateOf(false) }
     LaunchedEffect(menuExpanded, item.id) {
-        chatLink = null
         chatOrigin = null
         chatOriginLoaded = false
         if (menuExpanded) {
@@ -1606,14 +1609,11 @@ private fun SwipeableQueueItem(
                 null
             }
             chatOriginLoaded = true
-            if (chatOrigin != null) {
-                chatLink = try {
-                    chatActions?.lookup?.invoke(item.id)
-                } catch (cancel: kotlinx.coroutines.CancellationException) {
-                    throw cancel
-                } catch (_: Exception) {
-                    null
-                }
+            if (chatOrigin?.needsChatAvatarRefresh() == true) {
+                val refreshed = try { chatActions?.refreshOrigin?.invoke(item.id) }
+                    catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                    catch (_: Exception) { null }
+                if (refreshed != null) chatOrigin = refreshed
             }
         }
     }
@@ -1836,8 +1836,11 @@ private fun SwipeableQueueItem(
                             onAddToQueue = onAddToQueue,
                             onFavorite = onFavorite,
                             onForward = { forwardAction(TrackForwardSelection(item.id, item.title, item.artist)) },
-                            onViewInChat = chatLink?.let { link -> { chatActions?.open?.invoke(link) } },
+                            onViewInChat = if (chatActions != null && chatOrigin != null) {
+                                { chatMenuScope.launch { chatActions.openChat(chatMenuContext, item.id) } }
+                            } else null,
                             viewInChatOrigin = chatOrigin,
+                            onViewInChatSelection = { chatId -> chatMenuScope.launch { chatActions?.openChat(chatMenuContext, item.id, chatId) } },
                             isLocalSource = chatOriginLoaded && chatOrigin == null,
                             onGoToArtist = { item.artist?.let(onGoToArtist) },
                             onAddToPlaylist = onAddToPlaylist,
