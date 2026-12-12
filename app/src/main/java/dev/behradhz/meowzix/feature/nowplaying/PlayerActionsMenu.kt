@@ -37,6 +37,8 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
@@ -77,6 +79,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
+import dev.behradhz.meowzix.domain.library.PlaylistSummary
 import dev.behradhz.meowzix.domain.playback.SleepTimerState
 import dev.behradhz.meowzix.domain.telegram.TelegramTrackOrigin
 import dev.behradhz.meowzix.feature.library.ChatAvatarDeck
@@ -101,7 +104,7 @@ internal fun draggedPlayerAction(screenPoint: Offset, rowBounds: Map<Int, Rect>,
             screenPoint.x <= rect.right + horizontalTolerancePx
     }?.key
 
-internal enum class PlayerActionsPage { ACTIONS, WHY_THIS_SONG, LYRICS, PLAYBACK_SPEED, SLEEP_TIMER, REMOVE, CHATS }
+internal enum class PlayerActionsPage { ACTIONS, WHY_THIS_SONG, LYRICS, PLAYBACK_SPEED, SLEEP_TIMER, REMOVE, CHATS, PLAYLISTS }
 
 /** Two-page anchored glass popup, matching Library's track-actions menu. */
 @Composable
@@ -152,12 +155,20 @@ internal fun PlayerActionsMenu(
     onRemoveFromLocations: ((offline: Boolean, fromLibrary: Boolean) -> Unit)? = null,
     onViewInChatSelection: ((Long) -> Unit)? = null,
     draggedChatRequest: Int = 0,
+    playlists: List<PlaylistSummary> = emptyList(),
+    onAddToPlaylist: ((UUID, UUID) -> Unit)? = null,
+    draggedPlaylistRequest: Int = 0,
 ) {
     var page by remember(trackId) { mutableStateOf(PlayerActionsPage.ACTIONS) }
     val chatOptions = viewInChatOrigin?.chatOptions.orEmpty()
     val canPickChats = chatOptions.size > 1 && onViewInChatSelection != null
     LaunchedEffect(draggedChatRequest) {
         if (draggedChatRequest > 0 && canPickChats) page = PlayerActionsPage.CHATS
+    }
+    LaunchedEffect(draggedPlaylistRequest) {
+        if (draggedPlaylistRequest > 0 && trackId != null && onAddToPlaylist != null) {
+            page = PlayerActionsPage.PLAYLISTS
+        }
     }
     var removeOffline by remember(trackId) { mutableStateOf(false) }
     var removeLibrary by remember(trackId) { mutableStateOf(false) }
@@ -251,6 +262,56 @@ internal fun PlayerActionsMenu(
                 PlayerActionsPage.CHATS -> ChatSourcePicker(chatOptions, { page = PlayerActionsPage.ACTIONS }) { chatId ->
                     onDismiss(); onViewInChatSelection?.invoke(chatId)
                 }
+                PlayerActionsPage.PLAYLISTS -> {
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .testTag("player-playlist-page"),
+                    ) {
+                        PlayerSubpageHeader("Add to playlist", "player-playlist-back") {
+                            page = PlayerActionsPage.ACTIONS
+                        }
+                        Text(
+                            trackTitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 44.dp, bottom = 8.dp),
+                        )
+                        val editablePlaylists = playlists.filter { !it.localManaged && !it.telegramManaged }
+                        if (editablePlaylists.isEmpty()) {
+                            Text(
+                                "No playlists yet",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        } else {
+                            Column(
+                                Modifier.fillMaxWidth().heightIn(max = 212.dp)
+                                    .verticalScroll(rememberScrollState())
+                                    .testTag("player-playlist-picker"),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                editablePlaylists.forEach { playlist ->
+                                    PlayerMenuOptionRow(
+                                        icon = Icons.Rounded.PlaylistPlay,
+                                        title = playlist.title,
+                                        subtitle = "${playlist.trackCount} tracks",
+                                        actionTag = "player-playlist-" + playlist.id,
+                                        onClick = {
+                                            if (trackId != null && onAddToPlaylist != null) {
+                                                onDismiss()
+                                                onAddToPlaylist(trackId, playlist.id)
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 PlayerActionsPage.ACTIONS -> {
                     Column(
                         modifier = Modifier.fillMaxWidth()
@@ -302,6 +363,15 @@ internal fun PlayerActionsMenu(
                             onBoundsChanged = { onActionBoundsChanged(3, it) },
                             onClick = { onDismiss(); onContinueVibe() },
                         )
+                        if (trackId != null && onAddToPlaylist != null) {
+                            PlayerMenuOptionRow(
+                                icon = Icons.Rounded.PlaylistAdd,
+                                title = "Add to playlist",
+                                highlighted = draggedAction == 7,
+                                onBoundsChanged = { onActionBoundsChanged(7, it) },
+                                onClick = { page = PlayerActionsPage.PLAYLISTS },
+                            )
+                        }
                         if (isLocalSource) {
                             PlayerMenuOptionRow(
                                 icon = Icons.Rounded.MusicNote,

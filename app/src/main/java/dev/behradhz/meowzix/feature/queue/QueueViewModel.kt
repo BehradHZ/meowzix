@@ -118,8 +118,17 @@ class QueueViewModel @Inject constructor(
         val status = _aux.value.statuses[trackId] ?: return
         viewModelScope.launch { libraryRepository.setFavorite(trackId, !status.favorite) }
     }
-    fun addToPlaylist(trackId: UUID, playlistId: UUID) = viewModelScope.launch {
-        playlists.addTrack(playlistId, trackId)
+    fun addToPlaylist(trackId: UUID, playlistId: UUID) =
+        addToPlaylist(trackId, playlistId) { message -> _removalErrors.tryEmit(message) }
+
+    fun addToPlaylist(trackId: UUID, playlistId: UUID, onError: (String) -> Unit) = viewModelScope.launch {
+        try {
+            playlists.addTrack(playlistId, trackId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            onError(error.message ?: "Unable to update playlist")
+        }
     }
 
     /** Remove queue occurrences, not distinct tracks: repeated songs remain individually selectable. */

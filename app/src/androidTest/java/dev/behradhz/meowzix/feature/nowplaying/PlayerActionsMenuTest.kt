@@ -19,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.behradhz.meowzix.domain.library.PlaylistSummary
 import dev.behradhz.meowzix.domain.playback.SleepTimerMode
 import dev.behradhz.meowzix.domain.telegram.TelegramTrackOrigin
 import dev.behradhz.meowzix.domain.playback.SleepTimerState
@@ -40,6 +41,56 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class PlayerActionsMenuTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun addToPlaylistMorphsWithinPopupAndSelectsEditableDestination() {
+        val trackId = UUID.randomUUID()
+        val playlist = PlaylistSummary(UUID.randomUUID(), "Evening mix", 4)
+        val local = PlaylistSummary(UUID.randomUUID(), "Device", 12, localManaged = true)
+        val telegram = PlaylistSummary(UUID.randomUUID(), "Telegram chat", 8, telegramManaged = true)
+        var playlists by mutableStateOf(listOf(local, telegram))
+        var expanded by mutableStateOf(true)
+        var dragRequest by mutableIntStateOf(0)
+        var selected: Pair<UUID, UUID>? = null
+        compose.setContent {
+            MeowzixTheme(darkTheme = true) {
+                Box {
+                    Button(onClick = { expanded = true }) { Text("Open menu") }
+                    PlayerActionsMenu(
+                        expanded = expanded, trackId = trackId, trackTitle = "Playing track",
+                        lyricsState = NowPlayingLyricsState(trackId, TrackLyrics(trackId)),
+                        lyricsExpanded = false, sleepTimerLabel = "Off",
+                        onDismiss = { expanded = false },
+                        onWhyThisSong = {}, onContinueVibe = {}, onOpenLyrics = {},
+                        onImportLrc = {}, onPasteLyrics = {}, onAdjustDelay = {},
+                        onSelectVersion = {}, onDeleteVersion = {},
+                        playlists = playlists,
+                        onAddToPlaylist = { track, destination -> selected = track to destination },
+                        draggedPlaylistRequest = dragRequest,
+                    )
+                }
+            }
+        }
+        compose.onNodeWithTag("player-action-add-to-playlist").performClick()
+        compose.onNodeWithTag("glass-player-actions-menu").assertIsDisplayed()
+        compose.onNodeWithTag("player-playlist-page").assertIsDisplayed()
+        compose.onNodeWithText("No playlists yet").assertIsDisplayed()
+        compose.onNodeWithTag("player-playlist-back").performClick()
+        compose.onNodeWithTag("player-actions-page").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(null, selected)
+            playlists = listOf(local, playlist, telegram)
+            dragRequest++
+        }
+        compose.onNodeWithTag("player-playlist-page").assertIsDisplayed()
+        compose.onNodeWithText("Playing track").assertIsDisplayed()
+        compose.onNodeWithTag("player-playlist-" + local.id).assertDoesNotExist()
+        compose.onNodeWithTag("player-playlist-" + telegram.id).assertDoesNotExist()
+        compose.onNodeWithTag("player-playlist-" + playlist.id).performClick()
+        compose.runOnIdle {
+            assertEquals(trackId to playlist.id, selected)
+            assertEquals(false, expanded)
+        }
+    }
 
     @Test fun lyricsPageRetainsPopupAndAdjustsTimingAndSwitchesVersions() {
         val trackId = UUID.randomUUID()

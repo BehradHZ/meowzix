@@ -530,6 +530,7 @@ private fun NowPlayingScreen(
                         reduceMotion = reduceMotion,
                         currentTrackId = track.id,
                         currentTrackTitle = track.title,
+                        playlistViewModel = inlineQueueViewModel,
                         hazeState = landscapeHaze,
                         lockScreenMode = lockScreenMode,
                         lyricsExpanded = lyricsExpanded,
@@ -1034,7 +1035,8 @@ private fun NowPlayingScreen(
                 feedback = headerFeedback,
                 reduceMotion = reduceMotion,
                 currentTrackId = track.id,
-                        currentTrackTitle = track.title,
+                currentTrackTitle = track.title,
+                playlistViewModel = inlineQueueViewModel,
                 hazeState = hazeState,
                 lockScreenMode = lockScreenMode,
                 lyricsExpanded = lyricsExpanded,
@@ -1432,6 +1434,7 @@ private fun PlayerHeader(
     reduceMotion: Boolean,
     currentTrackId: UUID,
     currentTrackTitle: String,
+    playlistViewModel: QueueViewModel,
     hazeState: HazeState,
     lockScreenMode: Boolean,
     lyricsExpanded: Boolean,
@@ -1474,6 +1477,8 @@ private fun PlayerHeader(
     var draggedTimerRequest by remember { mutableIntStateOf(0) }
     var draggedRemoveRequest by remember { mutableIntStateOf(0) }
     var draggedChatRequest by remember { mutableIntStateOf(0) }
+    var draggedPlaylistRequest by remember { mutableIntStateOf(0) }
+    val playlistState by playlistViewModel.aux.collectAsStateWithLifecycle()
     var triggerBounds by remember { mutableStateOf(Rect.Zero) }
     val actionBounds = remember { mutableStateMapOf<Int, Rect>() }
     val chatActions = LocalTrackChatLinkActions.current
@@ -1630,6 +1635,7 @@ private fun PlayerHeader(
                                         3 -> { menuExpanded = false; onContinueVibe() }
                                         4 -> { draggedLyricsRequest++ }
                                         6 -> { draggedRemoveRequest++ }
+                                        7 -> { draggedPlaylistRequest++ }
                                         5 -> {
                                             if (viewInChatOrigin?.chatOptions.orEmpty().size > 1) draggedChatRequest++ else {
                                                 menuExpanded = false
@@ -1682,6 +1688,13 @@ private fun PlayerHeader(
                     viewInChatOrigin = viewInChatOrigin,
                     onViewInChatSelection = { chatId -> menuActionScope.launch { chatActions?.openChat(menuContext, currentTrackId, chatId) } },
                     draggedChatRequest = draggedChatRequest,
+                    draggedPlaylistRequest = draggedPlaylistRequest,
+                    playlists = playlistState.playlists,
+                    onAddToPlaylist = { trackId, playlistId ->
+                        playlistViewModel.addToPlaylist(trackId, playlistId) { message ->
+                            Toast.makeText(menuContext, message, Toast.LENGTH_SHORT).show()
+                        }
+                    },
                     isLocalSource = chatOriginLoaded && viewInChatOrigin == null,
                     canRemoveOffline = canRemoveOffline,
                     onRemoveFromLocations = onRemoveFromLocations,
