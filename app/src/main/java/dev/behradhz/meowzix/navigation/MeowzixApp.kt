@@ -771,13 +771,7 @@ fun MeowzixApp(
                     }
                 },
                 reduceMotion = reduceMotion,
-                onCloseSearch = {
-                    if (searchQuery.isNotBlank()) {
-                        searchQuery = ""
-                    } else {
-                        clearSearchState()
-                    }
-                },
+                onCloseSearch = { clearSearchState() },
             )
             }
             },
@@ -1100,7 +1094,7 @@ internal fun MorphingDock(
                             ) {
                                 Icon(
                                     Icons.Rounded.Clear,
-                                    contentDescription = if (searchQuery.isBlank()) "Close search" else "Clear search",
+                                    contentDescription = "Close search",
                                 )
                             }
                             Spacer(Modifier.width(8.dp))

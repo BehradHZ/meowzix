@@ -84,7 +84,7 @@ class CompactDockInteractionTest {
                         searchActive = searchActive,
                         dockCompact = false,
                         searchPlaceholder = "Search",
-                        searchQuery = "",
+                        searchQuery = "test song",
                         onSearchQueryChange = {},
                         onSelect = { if (it == "search") searchActive = true },
                         onExpandCompact = {},
@@ -108,7 +108,8 @@ class CompactDockInteractionTest {
         assertTrue("Search must grow from the existing circle", intermediateWidth > circleWidth + 5.dp)
         assertTrue("Search must not jump directly to full width", expandedWidth > intermediateWidth + 5.dp)
 
-        compose.runOnIdle { searchActive = false }
+        compose.onNodeWithContentDescription("Close search").performClick()
+        compose.runOnIdle { assertFalse("One tap must close a populated search", searchActive) }
         compose.mainClock.advanceTimeBy(DockSearchCloseDurationMs.toLong() + 80L)
         val collapsedWidth = compose.onNodeWithTag("dock-search-bubble")
             .getUnclippedBoundsInRoot().let { it.right - it.left }
