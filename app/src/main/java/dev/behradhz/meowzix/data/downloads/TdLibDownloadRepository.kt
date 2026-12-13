@@ -39,6 +39,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.filter
@@ -175,6 +177,36 @@ class TdLibDownloadRepository @Inject constructor(
             }
             markPaused(trackId)
         }
+    }
+
+    /** Wait for the worker and its progress writer before persisting a durable pause. */
+    internal suspend fun pauseForTaskRemoval(trackId: UUID) {
+        pauseRequests.add(trackId)
+        jobs.remove(trackId)?.cancelAndJoin()
+        pauseRequests.remove(trackId)
+        val current = downloadDao.byTrackId(trackId.toString()) ?: return
+        if (current.status == DownloadStatus.COMPLETED.name ||
+            current.status == DownloadStatus.CANCELED.name
+        ) return
+        // Cancellation of the coroutine may already have written PAUSED, but that
+        // alone does not stop TDLib's native transfer.
+
+        // Numeric TDLib IDs may be recycled. Only cancel a matching file from the active account.
+        val accountId = telegramRepository.musicSourceState.value.accountId
+        val client = TdLibClientAdapter.activeOrNull()
+        val fileId = current.tdFileId
+        if (accountId != null && client != null && fileId != null) {
+            val source = telegramDao.allTelegramSourcesForTrack(accountId, trackId.toString())
+                .firstOrNull { it.trackSourceId == current.trackSourceId && it.tdFileId == fileId }
+            try {
+                client.cancelDownloadUnlessStreaming(fileId, source?.tdPersistentFileId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // A disconnected or already completed transfer still needs a durable pause.
+            }
+        }
+        markPaused(trackId)
     }
 
     override fun retry(trackId: UUID) = pinOffline(trackId)
@@ -352,7 +384,7 @@ class TdLibDownloadRepository @Inject constructor(
             if (!valid(result)) error("Telegram audio is still incomplete after a fresh download.")
             result
         } finally {
-            progressJob.cancel()
+            withContext(NonCancellable) { progressJob.cancelAndJoin() }
         }
         val sourceFile = File(downloaded.local.path)
         val expectedBytes = ManagedAudioIntegrity.expectedBytes(

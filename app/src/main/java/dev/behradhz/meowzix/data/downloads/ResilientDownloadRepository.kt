@@ -34,6 +34,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -51,7 +53,7 @@ import kotlinx.coroutines.sync.withLock
  *
  * TdLibDownloadRepository remains the component that performs the actual TDLib transfer. This
  * wrapper adds durable WorkManager recovery around it. A pinned download is retried until it
- * completes, is explicitly paused/canceled/removed, or fails for a known permanent reason.
+ * completes, is explicitly paused/canceled/removed, the main task is dismissed, or fails permanently.
  */
 @Singleton
 class ResilientDownloadRepository @Inject constructor(
@@ -73,16 +75,38 @@ class ResilientDownloadRepository @Inject constructor(
         // Recover work that was left QUEUED/DOWNLOADING (or transiently FAILED) if the process died.
         // PAUSED is intentionally durable and does not auto-resume after process recreation.
         scope.launch {
-            downloadDao.all()
-                .filter(::shouldRecover)
-                .forEach { record ->
-                    val trackId = runCatching { UUID.fromString(record.trackId) }.getOrNull()
-                        ?: return@forEach
-                    if (record.status == DownloadStatus.DOWNLOADING.name) {
-                        markQueued(trackId, record.failureReason)
-                    }
-                    enqueueRecovery(trackId)
+            // Application startup can precede the Activity's entry into Recents.
+            if (!MainDownloadTask.isPresent(context)) delay(TASK_CHECK_INTERVAL_MS)
+            startMutex.withLock {
+                if (!MainDownloadTask.isPresent(context)) {
+                    pauseUnfinishedLocked()
+                    return@withLock
                 }
+                downloadDao.all()
+                    .filter(::shouldRecover)
+                    .forEach { record ->
+                        val trackId = runCatching { UUID.fromString(record.trackId) }.getOrNull()
+                            ?: return@forEach
+                        if (record.status == DownloadStatus.DOWNLOADING.name) {
+                            markQueued(trackId, record.failureReason)
+                        }
+                        enqueueRecovery(trackId)
+                    }
+            }
+        }
+
+        // A download can keep the process alive even without a started media service.
+        // Observe our own task in Recents only while recoverable downloads exist.
+        scope.launch {
+            while (isActive) {
+                downloadDao.observeAll().first { rows -> rows.any(::shouldRecover) }
+                delay(TASK_CHECK_INTERVAL_MS)
+                if (!MainDownloadTask.isPresent(context)) {
+                    startMutex.withLock {
+                        if (!MainDownloadTask.isPresent(context)) pauseUnfinishedLocked()
+                    }
+                }
+            }
         }
 
         // Convert transient failures back into a durable waiting state and make sure recovery work
@@ -96,10 +120,33 @@ class ResilientDownloadRepository @Inject constructor(
                             isRetryableFailure(it.failureReason)
                     }
                     .forEach { download ->
-                        markQueued(download.trackId, download.failureReason)
-                        enqueueRecovery(download.trackId)
+                        startMutex.withLock {
+                            if (MainDownloadTask.isPresent(context) &&
+                                download.trackId !in manuallyStopped
+                            ) {
+                                markQueued(download.trackId, download.failureReason)
+                                enqueueRecovery(download.trackId)
+                            }
+                        }
                     }
             }
+        }
+    }
+
+    /** Immediate service callback; the observer above also covers download-only sessions. */
+    fun pauseOnTaskRemoval() {
+        scope.launch {
+            startMutex.withLock { pauseUnfinishedLocked() }
+        }
+    }
+
+    private suspend fun pauseUnfinishedLocked() {
+        downloadDao.all().filter(::shouldRecover).forEach { record ->
+            val trackId = runCatching { UUID.fromString(record.trackId) }.getOrNull()
+                ?: return@forEach
+            manuallyStopped.add(trackId)
+            delegate.pauseForTaskRemoval(trackId)
+            workManager.cancelUniqueWork(workName(trackId))
         }
     }
 
@@ -128,6 +175,7 @@ class ResilientDownloadRepository @Inject constructor(
         }
 
     override fun pinOffline(trackId: UUID) {
+        if (!MainDownloadTask.isPresent(context)) return
         manuallyStopped.remove(trackId)
         scope.launch {
             startMutex.withLock {
@@ -176,8 +224,14 @@ class ResilientDownloadRepository @Inject constructor(
                     )
                 }
                 if (trackId !in manuallyStopped) {
-                    delegate.pinOffline(trackId)
-                    enqueueRecovery(trackId)
+                    if (MainDownloadTask.isPresent(context)) {
+                        delegate.pinOffline(trackId)
+                        enqueueRecovery(trackId)
+                    } else {
+                        // This request was made before dismissal; retain the intent but do not
+                        // begin a transfer after the task has gone.
+                        pauseUnfinishedLocked()
+                    }
                 }
             }
         }
@@ -214,25 +268,40 @@ class ResilientDownloadRepository @Inject constructor(
     override suspend fun clearTemporaryCache() = delegate.clearTemporaryCache()
 
     internal suspend fun runPersistentAttempt(trackId: UUID): PersistentAttemptResult {
-        val before = downloadDao.byTrackId(trackId.toString())
-        when {
-            before?.status == DownloadStatus.COMPLETED.name -> return PersistentAttemptResult.SUCCESS
-            before?.status == DownloadStatus.CANCELED.name -> return PersistentAttemptResult.SUCCESS
-            before?.status == DownloadStatus.PAUSED.name -> return PersistentAttemptResult.SUCCESS
-            before != null && !before.pinned -> return PersistentAttemptResult.SUCCESS
-            before?.status == DownloadStatus.FAILED.name && !isRetryableFailure(before.failureReason) -> {
-                return PersistentAttemptResult.FAILURE
+        startMutex.withLock {
+            if (!MainDownloadTask.isPresent(context)) {
+                // Commit PAUSED before this worker exits, even if cancelUniqueWork cancels
+                // the worker itself during the pause.
+                withContext(NonCancellable) { pauseUnfinishedLocked() }
+                return PersistentAttemptResult.SUCCESS
             }
-        }
+            if (trackId in manuallyStopped) return PersistentAttemptResult.SUCCESS
+            val before = downloadDao.byTrackId(trackId.toString())
+            when {
+                before == null -> return PersistentAttemptResult.SUCCESS
+                before.status == DownloadStatus.COMPLETED.name -> return PersistentAttemptResult.SUCCESS
+                before.status == DownloadStatus.CANCELED.name -> return PersistentAttemptResult.SUCCESS
+                before.status == DownloadStatus.PAUSED.name -> return PersistentAttemptResult.SUCCESS
+                !before.pinned -> return PersistentAttemptResult.SUCCESS
+                before.status == DownloadStatus.FAILED.name && !isRetryableFailure(before.failureReason) -> {
+                    return PersistentAttemptResult.FAILURE
+                }
+            }
 
-        // retry() is safe even if the foreground attempt is still running: the TDLib repository
-        // deduplicates active jobs per track. Keeping this Worker alive also keeps the process alive
-        // while the transfer is active.
-        delegate.retry(trackId)
+            // Serialize worker starts with task-removal pauses. The delegate deduplicates jobs.
+            delegate.retry(trackId)
+        }
 
         val startedAt = System.currentTimeMillis()
         while (currentCoroutineContext().isActive) {
             delay(POLL_INTERVAL_MS)
+            if (!MainDownloadTask.isPresent(context)) {
+                withContext(NonCancellable) {
+                    startMutex.withLock { pauseUnfinishedLocked() }
+                }
+                return PersistentAttemptResult.SUCCESS
+            }
+            if (trackId in manuallyStopped) return PersistentAttemptResult.SUCCESS
             val current = downloadDao.byTrackId(trackId.toString())
             when (current?.status) {
                 DownloadStatus.COMPLETED.name,
@@ -244,7 +313,11 @@ class ResilientDownloadRepository @Inject constructor(
 
                 DownloadStatus.FAILED.name -> {
                     return if (isRetryableFailure(current.failureReason)) {
-                        markQueued(trackId, current.failureReason)
+                        startMutex.withLock {
+                            if (trackId !in manuallyStopped && MainDownloadTask.isPresent(context)) {
+                                markQueued(trackId, current.failureReason)
+                            }
+                        }
                         PersistentAttemptResult.RETRY
                     } else {
                         PersistentAttemptResult.FAILURE
@@ -278,6 +351,7 @@ class ResilientDownloadRepository @Inject constructor(
     }
 
     private suspend fun enqueueRecovery(trackId: UUID) {
+        if (trackId in manuallyStopped || !MainDownloadTask.isPresent(context)) return
         val current = downloadDao.byTrackId(trackId.toString())
         if (current?.status == DownloadStatus.PAUSED.name || current?.status == DownloadStatus.CANCELED.name) {
             return
@@ -311,6 +385,7 @@ class ResilientDownloadRepository @Inject constructor(
     }
 
     private suspend fun markQueued(trackId: UUID, reason: String?) {
+        if (trackId in manuallyStopped) return
         val current = downloadDao.byTrackId(trackId.toString()) ?: return
         if (
             current.status == DownloadStatus.COMPLETED.name ||
@@ -348,6 +423,7 @@ class ResilientDownloadRepository @Inject constructor(
 
     private companion object {
         const val POLL_INTERVAL_MS = 750L
+        const val TASK_CHECK_INTERVAL_MS = 1_000L
         const val QUEUED_SETTLE_MS = 10_000L
         const val RECORD_SETTLE_MS = 15_000L
         const val WORKER_WATCHDOG_MS = 8 * 60 * 1_000L

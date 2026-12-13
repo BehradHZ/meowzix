@@ -34,6 +34,7 @@ import dev.behradhz.meowzix.navigation.MeowzixApp
 import dev.behradhz.meowzix.domain.settings.AppearanceSettings
 import dev.behradhz.meowzix.domain.settings.SettingsRepository
 import dev.behradhz.meowzix.domain.settings.ThemePreference
+import dev.behradhz.meowzix.data.downloads.MainDownloadTask
 import dev.behradhz.meowzix.domain.settings.LauncherIconColorSource
 import javax.inject.Inject
 import dev.behradhz.meowzix.ui.haptics.meowzixInteractionHaptics
@@ -124,6 +125,11 @@ class MainActivity : ComponentActivity() {
                 StartupPermissionFlow()
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        MainDownloadTask.markOpened()
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -200,6 +200,22 @@ class TdLibClientAdapter {
         }
     }
 
+    /** Offline/prefetch cancellation must not interrupt a shared Media3 stream. */
+    internal suspend fun cancelDownloadUnlessStreaming(fileId: Int, expectedUniqueId: String?) {
+        if (expectedUniqueId.isNullOrBlank()) return
+        downloadCommandLock(fileId).withLock {
+            if (activeInstance !== this || ActiveTelegramStreams.hasReader(fileId)) return@withLock
+            val file = sendDirect(TdApi.GetFile(fileId))
+            if (activeInstance === this &&
+                file.remote.uniqueId == expectedUniqueId &&
+                !file.local.isDownloadingCompleted &&
+                !ActiveTelegramStreams.hasReader(fileId)
+            ) {
+                sendDirect(TdApi.CancelDownloadFile(fileId, false))
+            }
+        }
+    }
+
     private fun downloadCommandLock(fileId: Int): Mutex =
         downloadCommandLocks[(fileId and Int.MAX_VALUE) % downloadCommandLocks.size]
 

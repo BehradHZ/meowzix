@@ -6,6 +6,13 @@ import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -81,7 +88,7 @@ open class TransferScheduler(
             @Suppress("UNCHECKED_CAST")
             task.result.await() as T
         } finally {
-            releaseConsumer(task)
+            withContext(NonCancellable) { releaseConsumer(task) }
         }
     }
 
@@ -123,6 +130,7 @@ open class TransferScheduler(
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class, DelicateCoroutinesApi::class)
     private fun dispatchLocked() {
         while (activeCount < maxConcurrentTransfers && waiting.isNotEmpty()) {
             val next = waiting.maxWithOrNull(
@@ -131,8 +139,9 @@ open class TransferScheduler(
             ) ?: return
             waiting.remove(next)
             activeCount += 1
-            next.job = scope.launch {
+            next.job = scope.launch(start = CoroutineStart.ATOMIC) {
                 try {
+                    currentCoroutineContext().ensureActive()
                     next.result.complete(next.block())
                 } catch (cancelled: CancellationException) {
                     next.result.cancel(cancelled)
@@ -140,10 +149,12 @@ open class TransferScheduler(
                 } catch (error: Throwable) {
                     next.result.completeExceptionally(error)
                 } finally {
-                    mutex.withLock {
-                        activeCount = (activeCount - 1).coerceAtLeast(0)
-                        tasks.remove(next.key, next)
-                        dispatchLocked()
+                    withContext(NonCancellable) {
+                        mutex.withLock {
+                            activeCount = (activeCount - 1).coerceAtLeast(0)
+                            tasks.remove(next.key, next)
+                            dispatchLocked()
+                        }
                     }
                 }
             }

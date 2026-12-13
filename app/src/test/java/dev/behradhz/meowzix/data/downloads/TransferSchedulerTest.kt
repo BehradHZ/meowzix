@@ -3,6 +3,7 @@ package dev.behradhz.meowzix.data.downloads
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -10,6 +11,34 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TransferSchedulerTest {
+    @Test
+    fun canceledQueuedDownloadNeverStartsAndCanceledActiveDownloadReleasesSlot() = runTest {
+        val scheduler = TransferScheduler(maxConcurrentTransfers = 1, scope = this)
+        val blocked = CompletableDeferred<Unit>()
+        var queuedStarted = false
+        val active = async {
+            scheduler.run("active", TransferPriority.USER_ACTION) {
+                blocked.await()
+            }
+        }
+        testScheduler.runCurrent()
+        val queued = async {
+            scheduler.run("queued", TransferPriority.USER_ACTION) {
+                queuedStarted = true
+                Unit
+            }
+        }
+        testScheduler.runCurrent()
+        assertEquals(1, scheduler.snapshot().queued)
+        queued.cancelAndJoin()
+        assertEquals(0, scheduler.snapshot().queued)
+        active.cancelAndJoin()
+        testScheduler.runCurrent()
+        assertEquals(0, scheduler.snapshot().active)
+        assertTrue(!queuedStarted)
+        assertEquals("next", scheduler.run("next", TransferPriority.IMMEDIATE_PLAYBACK) { "next" })
+    }
+
     @Test
     fun neverExceedsConfiguredConcurrency() = runTest {
         val scheduler = TransferScheduler(maxConcurrentTransfers = 3, scope = this)

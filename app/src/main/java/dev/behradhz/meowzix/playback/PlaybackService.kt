@@ -53,6 +53,8 @@ import dev.behradhz.meowzix.LockScreenPlayerPreferences
 import dev.behradhz.meowzix.shouldOpenLockScreenPlayer
 import dev.behradhz.meowzix.R
 import dev.behradhz.meowzix.data.recommendation.AudioFeatureExtractionCoordinator
+import dev.behradhz.meowzix.data.downloads.MainDownloadTask
+import dev.behradhz.meowzix.data.downloads.ResilientDownloadRepository
 import dev.behradhz.meowzix.data.repository.LibraryQueryRepository
 import dev.behradhz.meowzix.domain.library.MusicLibraryRepository
 import dev.behradhz.meowzix.domain.playback.AudioVisualizerRepository
@@ -107,6 +109,7 @@ import kotlinx.coroutines.withContext
 @AndroidEntryPoint
 class PlaybackService : MediaLibraryService() {
     @Inject lateinit var stateStore: PlaybackStateStore
+    @Inject lateinit var taskDownloads: ResilientDownloadRepository
     @Inject lateinit var playbackCatalog: PlaybackCatalog
     @Inject lateinit var remotePlaybackResolver: RemoteTrackPlaybackResolver
     @Inject lateinit var audioVisualizer: AudioVisualizerRepository
@@ -1096,6 +1099,16 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onGetSession(controllerInfo: ControllerInfo): MediaLibrarySession = mediaSession
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (MainDownloadTask.isMainComponent(rootIntent?.component?.className)) {
+            MainDownloadTask.markRemoved()
+            taskDownloads.pauseOnTaskRemoval()
+            remotePlaybackResolver.cancelPrefetch()
+        }
+        // Keep Media3's normal background playback policy.
+        super.onTaskRemoved(rootIntent)
+    }
 
     override fun onDestroy() {
         audioFeatureCoordinator.updatePlayback(null)

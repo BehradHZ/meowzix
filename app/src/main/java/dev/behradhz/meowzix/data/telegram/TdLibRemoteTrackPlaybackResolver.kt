@@ -11,6 +11,7 @@ import dev.behradhz.meowzix.data.db.TelegramDao
 import dev.behradhz.meowzix.data.db.TelegramTrackSourceEntity
 import dev.behradhz.meowzix.data.db.TrackSourceEntity
 import dev.behradhz.meowzix.data.downloads.ManagedAudioIntegrityCache
+import dev.behradhz.meowzix.data.downloads.MainDownloadTask
 import dev.behradhz.meowzix.domain.downloads.DownloadRepository
 import dev.behradhz.meowzix.data.network.NetworkPolicy
 import dev.behradhz.meowzix.data.network.NetworkUse
@@ -25,9 +26,16 @@ import java.time.Instant
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -96,10 +104,9 @@ class TdLibRemoteTrackPlaybackResolver @Inject constructor(
             )
         }.getOrNull()?.let(client.fileStates::publish)
 
-        // Playback and an explicit Save use the same durable download pipeline. A stream
-        // starts a retained download that continues after the player moves on or pauses.
-        // Only the user's explicit Pause/Cancel/Remove action can stop that download.
-        // WorkManager restores unfinished transfers after process death.
+        // While the main task is in Recents, retain the stream as an offline download.
+        // The repository blocks this optional work after task dismissal; the Media3 stream
+        // can still obtain the bytes needed for background playback.
         downloads.pinOffline(trackId)
         upgradeArtworkAsync(trackId, source)
 
@@ -176,6 +183,7 @@ class TdLibRemoteTrackPlaybackResolver @Inject constructor(
 
     override fun prefetch(trackId: UUID) {
         cancelPrefetch()
+        if (!MainDownloadTask.isPresent(context)) return
         prefetchJob = scope.launch {
             try {
                 runCatching {
@@ -186,17 +194,47 @@ class TdLibRemoteTrackPlaybackResolver @Inject constructor(
                     val source = resolveSource(trackId) ?: return@runCatching
                     val client = TdLibClientAdapter.activeOrNull() ?: return@runCatching
 
+                    if (!MainDownloadTask.isPresent(context)) return@runCatching
                     prefetchedFileId = source.candidate.fileId
-                    client.send(
-                        TdApi.DownloadFile(
-                            source.candidate.fileId,
-                            TdDownloadPriority.NEXT_TRACK_PRELOAD,
-                            0L,
-                            PREFETCH_BYTES,
-                            true,
-                        ),
-                    ).also(client.fileStates::publish)
-                    upgradeArtworkAsync(trackId, source)
+                    coroutineScope {
+                        val transfer = async {
+                            client.send(
+                                TdApi.DownloadFile(
+                                    source.candidate.fileId,
+                                    TdDownloadPriority.NEXT_TRACK_PRELOAD,
+                                    0L,
+                                    PREFETCH_BYTES,
+                                    true,
+                                ),
+                            )
+                        }
+                        var removed = false
+                        try {
+                            while (!transfer.isCompleted) {
+                                if (!MainDownloadTask.isPresent(context)) {
+                                    removed = true
+                                    return@coroutineScope
+                                }
+                                delay(750L)
+                            }
+                            transfer.await().also(client.fileStates::publish)
+                            upgradeArtworkAsync(trackId, source)
+                        } catch (cancelled: CancellationException) {
+                            removed = cancelled.message == TASK_REMOVED_PREFETCH
+                            throw cancelled
+                        } finally {
+                            if (removed || !MainDownloadTask.isPresent(context)) {
+                                withContext(NonCancellable) {
+                                    transfer.cancelAndJoin()
+                                    runCatching {
+                                        client.cancelDownloadUnlessStreaming(
+                                            source.candidate.fileId, source.candidate.persistentFileId,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             } finally {
                 prefetchedFileId = null
@@ -205,7 +243,11 @@ class TdLibRemoteTrackPlaybackResolver @Inject constructor(
     }
 
     override fun cancelPrefetch() {
-        prefetchJob?.cancel()
+        if (MainDownloadTask.isPresent(context)) {
+            prefetchJob?.cancel()
+        } else {
+            prefetchJob?.cancel(CancellationException(TASK_REMOVED_PREFETCH))
+        }
         prefetchJob = null
         // Keep already-fetched TDLib bytes. Queue advance often turns this item into current
         // playback immediately, and discarding useful bytes would create an avoidable rebuffer.
@@ -475,6 +517,7 @@ class TdLibRemoteTrackPlaybackResolver @Inject constructor(
 
     private companion object {
         const val PREFETCH_BYTES = 2L * 1024L * 1024L
+        const val TASK_REMOVED_PREFETCH = "Main task removed"
     }
 }
 

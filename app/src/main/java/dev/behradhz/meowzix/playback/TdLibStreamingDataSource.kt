@@ -13,7 +13,9 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.TransferListener
 import dev.behradhz.meowzix.data.downloads.ManagedAudioIntegrity
+import dev.behradhz.meowzix.data.downloads.MainDownloadTask
 import dev.behradhz.meowzix.data.telegram.TdDownloadPriority
+import dev.behradhz.meowzix.data.telegram.ActiveTelegramStreams
 import dev.behradhz.meowzix.data.telegram.TdDownloadProgressState
 import dev.behradhz.meowzix.data.telegram.TdDownloadProgressWatchdog
 import dev.behradhz.meowzix.data.telegram.TD_DOWNLOAD_MAX_RECOVERIES
@@ -29,6 +31,10 @@ import java.io.RandomAccessFile
 import java.util.UUID
 import kotlin.math.min
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -50,11 +56,12 @@ class MeowzixDataSourceFactory(
     private val defaultFactory = DefaultDataSource.Factory(appContext)
 
     override fun createDataSource(): DataSource =
-        RoutingDataSource(defaultFactory, verifiedLocalSource)
+        RoutingDataSource(appContext, defaultFactory, verifiedLocalSource)
 }
 
 @OptIn(UnstableApi::class)
 private class RoutingDataSource(
+    private val context: Context,
     private val defaultFactory: DataSource.Factory,
     private val verifiedLocalSource: suspend (UUID) -> String?,
 ) : DataSource {
@@ -94,7 +101,7 @@ private class RoutingDataSource(
         } else null
 
         val source = if (isTelegramStream && localUri == null) {
-            TdLibStreamingDataSource()
+            TdLibStreamingDataSource(context)
         } else {
             defaultFactory.createDataSource()
         }
@@ -112,7 +119,7 @@ private class RoutingDataSource(
             if (localUri != null && failure is IOException) {
                 // Local file could disappear between verification and opening. Retry the
                 // original TDLib stream rather than turning a cache race into a hard error.
-                val remote = TdLibStreamingDataSource()
+                val remote = TdLibStreamingDataSource(context)
                 listeners.forEach(remote::addTransferListener)
                 active = remote
                 try {
@@ -153,7 +160,7 @@ private class RoutingDataSource(
  * A genuine seek reprioritizes TDLib at the new offset and then continues downloading from there.
  */
 @OptIn(UnstableApi::class)
-private class TdLibStreamingDataSource : BaseDataSource(true) {
+private class TdLibStreamingDataSource(private val context: Context) : BaseDataSource(true) {
     private var openedUri: Uri? = null
     private var fileId: Int = 0
     private var expectedFileUniqueId: String? = null
@@ -179,6 +186,7 @@ private class TdLibStreamingDataSource : BaseDataSource(true) {
         if (expectedUniqueId.isNullOrBlank()) {
             throw IOException("Telegram source identity missing; refresh the source before playback")
         }
+        ActiveTelegramStreams.opened(this, id)
         val client = runBlockingIo { awaitActiveClient() }
             ?: throw IOException("Telegram is not ready yet after retrying")
 
@@ -334,9 +342,25 @@ private class TdLibStreamingDataSource : BaseDataSource(true) {
         // helper below surfaces it as InterruptedIOException, never as a fake end-of-input.
         blockingThread?.interrupt()
         resetFileHandle()
+        val closingFileId = fileId
+        val closingUniqueId = expectedFileUniqueId
+        ActiveTelegramStreams.closed(this)
         openedUri = null
         fileId = 0
         expectedFileUniqueId = null
+        if (closingFileId != 0 && !closingUniqueId.isNullOrBlank()) {
+            val client = TdLibClientAdapter.activeOrNull()
+            if (client != null) {
+                transferCleanupScope.launch {
+                    // After task dismissal a skipped/closed stream must not silently
+                    // continue downloading the rest of the song. A new reader (seek,
+                    // crossfade, replay) remains protected by the adapter.
+                    if (!MainDownloadTask.isPresent(context)) {
+                        runCatching { client.cancelDownloadUnlessStreaming(closingFileId, closingUniqueId) }
+                    }
+                }
+            }
+        }
         if (opened) {
             opened = false
             transferEnded()
@@ -650,6 +674,7 @@ private class TdLibStreamingDataSource : BaseDataSource(true) {
     )
 
     private companion object {
+        val transferCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         const val UPDATE_WAIT_TIMEOUT_MS = 4_000L
         const val MAX_STALE_FILE_RECOVERIES = 8
         const val MAX_STALE_FILE_RESTARTS = 2
