@@ -55,6 +55,40 @@ class SettingsGlassComponentsTest {
     }
 
     @Test
+    fun duplicateScanChangesIntoCancelableProgressRingAndRestoresScanAction() {
+        val busy = mutableStateOf(false)
+        val stopping = mutableStateOf(false)
+        val progress = mutableStateOf<dev.behradhz.meowzix.data.repository.AutomaticTrackDeduplicator.ScanProgress?>(null)
+        var cancelCalls = 0
+        compose.setContent {
+            MeowzixTheme {
+                SettingsDuplicateScanRow(
+                    icon = Icons.Rounded.Palette,
+                    status = "",
+                    busy = busy.value,
+                    progress = progress.value,
+                    stopping = stopping.value,
+                    onScan = { busy.value = true },
+                    onCancel = { cancelCalls++; stopping.value = true },
+                )
+            }
+        }
+        compose.onNodeWithText("Scan").performClick()
+        compose.onNodeWithTag("duplicate-scan-cancel").assertIsDisplayed()
+        compose.runOnIdle {
+            progress.value = dev.behradhz.meowzix.data.repository.AutomaticTrackDeduplicator.ScanProgress(1, 3, 10, 2)
+        }
+        compose.onNodeWithText("30%", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("Pass 1 · 3 of 10 checked · 2 merged").assertIsDisplayed()
+        compose.onNodeWithTag("duplicate-scan-cancel").performClick()
+        compose.runOnIdle { assertEquals(1, cancelCalls) }
+        compose.onNodeWithText("Stopping safely… completed merges are kept.").assertIsDisplayed()
+        compose.runOnIdle { busy.value = false; stopping.value = false; progress.value = null }
+        compose.onNodeWithTag("duplicate-scan-cancel").assertDoesNotExist()
+        compose.onNodeWithText("Scan").assertIsDisplayed()
+    }
+
+    @Test
     fun toggleRowChangesValueThroughTheWholeRow() {
         var updated = false
         compose.setContent {

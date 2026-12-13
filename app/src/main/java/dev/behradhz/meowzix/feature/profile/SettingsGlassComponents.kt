@@ -31,6 +31,11 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Surface
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.platform.testTag
+import dev.behradhz.meowzix.data.repository.AutomaticTrackDeduplicator.ScanProgress
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -503,6 +508,82 @@ internal fun SettingsActionRow(
         } else {
             Text(actionLabel, style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp), color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+/** Same clickable progress-ring pattern as the chat download control. */
+@Composable
+internal fun SettingsDuplicateScanRow(
+    icon: ImageVector,
+    status: String,
+    busy: Boolean,
+    progress: ScanProgress?,
+    stopping: Boolean,
+    onScan: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    if (!busy) {
+        SettingsActionRow(
+            title = "Merge duplicates",
+            subtitle = status.ifBlank { "Merge verified copies without downloading audio. Ambiguous matches are left untouched." },
+            icon = icon,
+            actionLabel = "Scan",
+            onClick = onScan,
+            showSubtitle = true,
+            subtitleMaxLines = 4,
+        )
+        return
+    }
+
+    val description = when {
+        stopping -> "Stopping safely… completed merges are kept."
+        progress == null -> "Finding duplicate candidates… tap the ring to stop."
+        else -> "Pass ${progress.pass} · ${progress.checked} of ${progress.total} checked · ${progress.merged} merged"
+    }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 62.dp).padding(horizontal = 11.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        SettingsLeadingIcon(icon)
+        SettingsRowLabel("Merge duplicates", description, Modifier.weight(1f), alwaysShowSubtitle = true, subtitleMaxLines = 4)
+        Surface(
+            onClick = onCancel,
+            enabled = !stopping,
+            modifier = Modifier.size(62.dp).testTag("duplicate-scan-cancel").semantics {
+                contentDescription = "Cancel duplicate scan"
+                stateDescription = description
+            },
+            shape = RoundedCornerShape(31.dp),
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+            contentColor = MaterialTheme.colorScheme.primary,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                if (progress != null && !stopping) {
+                    CircularProgressIndicator(
+                        progress = { progress.fraction },
+                        modifier = Modifier.size(50.dp).clearAndSetSemantics {},
+                        strokeWidth = 4.dp,
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(50.dp).clearAndSetSemantics {},
+                        strokeWidth = 4.dp,
+                    )
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    // A solid rounded square denotes stop, not pause or a destructive delete.
+                    Box(Modifier.size(12.dp).background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp)))
+                    if (progress != null && !stopping) {
+                        Text(
+                            "${(progress.fraction * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
         }
     }
 }

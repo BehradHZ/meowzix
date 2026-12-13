@@ -55,6 +55,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import dev.behradhz.meowzix.data.repository.AutomaticTrackDeduplicator.ScanProgress
 
 data class UnifiedSettingsState(
     val appearance: AppearanceSettings = AppearanceSettings(),
@@ -99,25 +101,45 @@ class UnifiedSettingsViewModel @Inject constructor(
     val duplicateScanBusy = _duplicateScanBusy.asStateFlow()
     private val _duplicateScanStatus = MutableStateFlow("")
     val duplicateScanStatus = _duplicateScanStatus.asStateFlow()
+    private val _duplicateScanProgress = MutableStateFlow<ScanProgress?>(null)
+    val duplicateScanProgress = _duplicateScanProgress.asStateFlow()
+    private val _duplicateScanStopping = MutableStateFlow(false)
+    val duplicateScanStopping = _duplicateScanStopping.asStateFlow()
+    private var duplicateScanJob: Job? = null
 
-    fun scanDuplicates() = launch {
-        if (_duplicateScanBusy.value) return@launch
+    fun scanDuplicates() {
+        if (_duplicateScanBusy.value) return
         _duplicateScanBusy.value = true
-        _duplicateScanStatus.value = "Checking library…"
-        try {
-            val result = deduplicator.scanExistingDuplicates()
-            _duplicateScanStatus.value = if (result.remainingGroups > 0) {
-                "Merged ${result.merged} tracks. ${result.remainingGroups} exact groups remain (queue, transfers, undo or unverifiable files)."
-            } else {
-                "Merged ${result.merged} tracks. No exact duplicate groups remain."
+        _duplicateScanStopping.value = false
+        _duplicateScanProgress.value = null
+        _duplicateScanStatus.value = "Finding duplicate candidates…"
+        duplicateScanJob = viewModelScope.launch {
+            try {
+                val result = deduplicator.scanExistingDuplicates { progress ->
+                    _duplicateScanProgress.value = progress
+                }
+                _duplicateScanStatus.value = if (result.remainingGroups > 0) {
+                    "Merged ${result.merged} tracks. ${result.remainingGroups} exact groups remain (queue, transfers, undo or unverifiable files)."
+                } else {
+                    "Merged ${result.merged} tracks. No exact duplicate groups remain."
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                _duplicateScanStatus.value = "Scan canceled. Completed merges were kept. Tap Scan to resume remaining groups."
+                throw cancelled
+            } catch (_: Exception) {
+                _duplicateScanStatus.value = "Scan interrupted. Some merges may already have completed."
+            } finally {
+                _duplicateScanProgress.value = null
+                _duplicateScanStopping.value = false
+                _duplicateScanBusy.value = false
             }
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            _duplicateScanStatus.value = "Scan interrupted. Some merges may already have completed."
-        } finally {
-            _duplicateScanBusy.value = false
         }
+    }
+
+    fun cancelDuplicateScan() {
+        if (!_duplicateScanBusy.value || _duplicateScanStopping.value) return
+        _duplicateScanStopping.value = true
+        duplicateScanJob?.cancel()
     }
 
     val researchEnrollment = research.enrollment.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)

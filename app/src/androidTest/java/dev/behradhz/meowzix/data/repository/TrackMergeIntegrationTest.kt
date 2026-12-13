@@ -16,6 +16,14 @@ import dev.behradhz.meowzix.domain.recommendation.*
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import dev.behradhz.meowzix.domain.playback.QueueRepository
+import dev.behradhz.meowzix.domain.playback.QueueState
+import dev.behradhz.meowzix.domain.playback.ProgressiveQueue
+import java.lang.reflect.Proxy
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -156,6 +164,67 @@ class TrackMergeIntegrationTest {
 
     @Test
     fun automaticMergeOfThreeCopiesRetainsSourcesAndSupportsReverseOrderUndo() = runTest {
+        seedThreeTelegramCopies()
+        val pairs = db.libraryToolsDao().automaticDuplicatePairs()
+        assertEquals(2, pairs.size)
+        assertEquals(setOf(survivorId.toString()), pairs.map { it.survivorTrackId }.toSet())
+        val first = requireNotNull(repository.mergeAutomatically(pairs[0]) { true })
+        val second = requireNotNull(repository.mergeAutomatically(pairs[1]) { true })
+        assertEquals(setOf(101L, 202L, 303L), db.telegramDao().availableChatIdsForTrack("same-account", survivorId.toString()).toSet())
+        assertEquals(0, db.libraryToolsDao().remainingExactDuplicateGroups())
+        assertFalse(repository.unmerge(first.journalId))
+        assertTrue(repository.unmerge(second.journalId))
+        assertTrue(repository.unmerge(first.journalId))
+        assertEquals(1, db.libraryToolsDao().remainingExactDuplicateGroups())
+        assertTrue(db.libraryToolsDao().automaticDuplicatePairs().isEmpty())
+    }
+
+    @Test
+    fun cancellingManualScanKeepsCommittedMergeAndDefersRemainingGroupUntilRetry() = runTest {
+        seedThreeTelegramCopies()
+        val emptyQueue = MutableStateFlow(QueueState())
+        // Only the read-only queue snapshot is needed here; the Room merge, journal,
+        // search index, and recommendation repair all use their real implementations.
+        val queue = Proxy.newProxyInstance(
+            QueueRepository::class.java.classLoader,
+            arrayOf(QueueRepository::class.java),
+        ) { _, method, _ ->
+            check(method.name == "getQueueState") { "Unexpected queue mutation: ${method.name}" }
+            emptyQueue
+        } as QueueRepository
+        val scanner = AutomaticTrackDeduplicator(
+            context, db.libraryDao(), db.libraryToolsDao(), db, repository, queue, ProgressiveQueue(),
+        )
+        val progress = mutableListOf<AutomaticTrackDeduplicator.ScanProgress>()
+        val scanJob = launch {
+            val job = currentCoroutineContext()[Job]!!
+            scanner.scanExistingDuplicates { update ->
+                if (update != null) {
+                    progress += update
+                    if (update.checked == 1) job.cancel()
+                }
+            }
+        }
+        scanJob.join()
+        assertTrue(scanJob.isCancelled)
+        assertEquals(listOf(0, 1), progress.map { it.checked })
+        assertEquals(listOf(2, 2), progress.map { it.total })
+        assertEquals(1, progress.last().merged)
+        assertEquals(0.5f, progress.last().fraction, 0.001f)
+        assertEquals(1, db.libraryToolsDao().activeMergeJournal().size)
+        assertEquals(setOf(101L, 202L), db.telegramDao().availableChatIdsForTrack("same-account", survivorId.toString()).toSet())
+        assertEquals(1, db.libraryToolsDao().automaticDuplicatePairs().size)
+
+        // A DB invalidation must not restart the exact group the user just canceled.
+        assertEquals(0, scanner.reconcileAutomatically().merged)
+        assertEquals(1, db.libraryToolsDao().automaticDuplicatePairs().size)
+        val retry = scanner.scanExistingDuplicates()
+        assertEquals(1, retry.merged)
+        assertEquals(0, retry.remainingGroups)
+        assertEquals(setOf(101L, 202L, 303L), db.telegramDao().availableChatIdsForTrack("same-account", survivorId.toString()).toSet())
+    }
+
+    private suspend fun seedThreeTelegramCopies() {
         seedTelegramIdentities("same-account", "same-account")
         val thirdId = UUID.fromString("ffffffff-ffff-ffff-ffff-ffffffffffff")
         putTrack(thirdId, "Third", favorite = false, sourceId = "source-third")
@@ -171,18 +240,6 @@ class TrackMergeIntegrationTest {
             tdFileId = 1, tdPersistentFileId = "same-remote-file", fileName = "song.mp3",
             telegramTitle = "Song", telegramPerformer = "Artist", remoteRevisionKey = null,
         ))
-        val pairs = db.libraryToolsDao().automaticDuplicatePairs()
-        assertEquals(2, pairs.size)
-        assertEquals(setOf(survivorId.toString()), pairs.map { it.survivorTrackId }.toSet())
-        val first = requireNotNull(repository.mergeAutomatically(pairs[0]) { true })
-        val second = requireNotNull(repository.mergeAutomatically(pairs[1]) { true })
-        assertEquals(setOf(101L, 202L, 303L), db.telegramDao().availableChatIdsForTrack("same-account", survivorId.toString()).toSet())
-        assertEquals(0, db.libraryToolsDao().remainingExactDuplicateGroups())
-        assertFalse(repository.unmerge(first.journalId))
-        assertTrue(repository.unmerge(second.journalId))
-        assertTrue(repository.unmerge(first.journalId))
-        assertEquals(1, db.libraryToolsDao().remainingExactDuplicateGroups())
-        assertTrue(db.libraryToolsDao().automaticDuplicatePairs().isEmpty())
     }
 
     @Test

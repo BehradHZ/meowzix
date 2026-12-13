@@ -100,6 +100,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
+import dev.behradhz.meowzix.R
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -148,6 +151,8 @@ fun UnifiedSettingsScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val duplicateScanBusy by viewModel.duplicateScanBusy.collectAsStateWithLifecycle()
     val duplicateScanStatus by viewModel.duplicateScanStatus.collectAsStateWithLifecycle()
+    val duplicateScanProgress by viewModel.duplicateScanProgress.collectAsStateWithLifecycle()
+    val duplicateScanStopping by viewModel.duplicateScanStopping.collectAsStateWithLifecycle()
     val feedbackRows by viewModel.activeFeedback.collectAsStateWithLifecycle()
     val telegramAuth by viewModel.telegramAuthState.collectAsStateWithLifecycle()
     val telegramSources by viewModel.telegramSourceState.collectAsStateWithLifecycle()
@@ -804,15 +809,16 @@ fun UnifiedSettingsScreen(
             }
             if (page == SettingsCategory.DATA) {
                 item(key = "library-maintenance") {
-                    SettingsGlassSection(hazeState, "Library maintenance", "Find exact duplicates", Icons.Rounded.Refresh) {
-                        SettingsActionRow(
-                            "Merge duplicates",
-                            duplicateScanStatus.ifBlank { "Merge verified copies without downloading audio. Ambiguous matches are left untouched." },
-                            Icons.Rounded.Refresh,
-                            if (duplicateScanBusy) "Scanning…" else "Scan",
-                            { viewModel.scanDuplicates() },
-                            enabled = !duplicateScanBusy,
-                            showSubtitle = true, subtitleMaxLines = 4,
+                    val scanIcon = ImageVector.vectorResource(R.drawable.ic_scan_duplicates)
+                    SettingsGlassSection(hazeState, "Library maintenance", "Find exact duplicates", scanIcon) {
+                        SettingsDuplicateScanRow(
+                            icon = scanIcon,
+                            status = duplicateScanStatus,
+                            busy = duplicateScanBusy,
+                            progress = duplicateScanProgress,
+                            stopping = duplicateScanStopping,
+                            onScan = viewModel::scanDuplicates,
+                            onCancel = viewModel::cancelDuplicateScan,
                         )
                     }
                 }

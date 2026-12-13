@@ -5,6 +5,7 @@ import android.net.Uri
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.behradhz.meowzix.core.model.SourceAvailability
 import dev.behradhz.meowzix.data.db.LibraryDao
+import dev.behradhz.meowzix.data.db.AutomaticDuplicatePair
 import dev.behradhz.meowzix.data.db.LibraryToolsDao
 import dev.behradhz.meowzix.data.db.MeowzixDatabase
 import dev.behradhz.meowzix.domain.playback.QueueRepository
@@ -51,6 +52,19 @@ class AutomaticTrackDeduplicator @Inject constructor(
 
     data class ScanResult(val merged: Int, val remainingGroups: Int)
 
+    /** Candidate progress is scoped to one pass; further passes can discover new pairs. */
+    data class ScanProgress(val pass: Int, val checked: Int, val total: Int, val merged: Int) {
+        val fraction: Float get() = if (total > 0) (checked.toFloat() / total).coerceIn(0f, 1f) else 0f
+    }
+
+    private val manualRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+    // Access only under scanMutex. A cancelled manual scan must not immediately be
+    // restarted by Room invalidations from the merges it just committed.
+    private data class GroupKey(val kind: String, val accountId: String, val contentKey: String)
+    private fun AutomaticDuplicatePair.groupKey() = GroupKey(kind, accountId, contentKey)
+    private var deferredGroups = emptySet<GroupKey>()
+    private var deferAll = false
+
     /** Refresh a hash set only when the queue topology changes, not for every candidate. */
     private inner class QueueGuard {
         private var lastQueue: dev.behradhz.meowzix.domain.playback.QueueState? = null
@@ -76,41 +90,90 @@ class AutomaticTrackDeduplicator @Inject constructor(
         }
     }
 
-    /** User-triggered and automatic repair share one mutex and the same safety checks. */
-    suspend fun scanExistingDuplicates(): ScanResult = withContext(Dispatchers.IO) {
+    /** Manual scans have priority over automatic reconciliation, not over an in-flight commit. */
+    suspend fun scanExistingDuplicates(onProgress: (ScanProgress?) -> Unit = {}): ScanResult {
+        check(manualRequested.compareAndSet(false, true)) { "A manual scan is already running" }
+        try {
+            return scan(automatic = false, onProgress = onProgress)
+        } catch (cancelled: CancellationException) {
+            // Complete the current atomic merge (if any), then defer its remaining exact groups.
+            // New unrelated duplicate groups can still be reconciled automatically.
+            withContext(NonCancellable + Dispatchers.IO) {
+                scanMutex.withLock {
+                    try {
+                        deferredGroups = toolsDao.automaticDuplicatePairs().map { it.groupKey() }.toSet()
+                    } catch (_: Exception) {
+                        // If discovery itself failed, err on the side of honoring cancellation.
+                        deferAll = true
+                    }
+                }
+            }
+            throw cancelled
+        } finally {
+            manualRequested.set(false)
+        }
+    }
+
+    private suspend fun scan(
+        automatic: Boolean,
+        onProgress: (ScanProgress?) -> Unit = {},
+    ): ScanResult = withContext(Dispatchers.IO) {
         scanMutex.withLock {
+            fun stopAutomatic() = automatic && (manualRequested.get() || deferAll)
+            if (stopAutomatic()) return@withLock ScanResult(0, 0)
+            if (!automatic) {
+                deferredGroups = emptySet()
+                deferAll = false
+            }
             val guard = QueueGuard()
             var merged = 0
+            var pass = 0
             var changed: Boolean
             do {
                 changed = false
-                val pairs = toolsDao.automaticDuplicatePairs()
-                for (pair in pairs) {
+                if (stopAutomatic()) break
+                onProgress(null)
+                val pairs = toolsDao.automaticDuplicatePairs().filterNot {
+                    automatic && it.groupKey() in deferredGroups
+                }
+                pass++
+                if (pairs.isNotEmpty()) onProgress(ScanProgress(pass, 0, pairs.size, merged))
+                for ((index, pair) in pairs.withIndex()) {
                     currentCoroutineContext().ensureActive()
-                    if (!guard.canAbsorb(pair.mergedTrackId)) continue
+                    if (stopAutomatic()) break
                     try {
-                        // Persisted local SHA may be stale after an external edit.
-                        if (pair.kind == "HASH" &&
-                            (!hasVerifiedHash(pair.survivorTrackId, pair.contentKey) ||
-                                !hasVerifiedHash(pair.mergedTrackId, pair.contentKey))) continue
-                        // A completed DB transaction must also finish its feedback/index repair.
-                        val result = withContext(NonCancellable) {
-                            tools.mergeAutomatically(pair) { guard.canAbsorb(pair.mergedTrackId) }
-                        }
-                        if (result != null) {
-                            merged++
-                            changed = true
+                        if (guard.canAbsorb(pair.mergedTrackId) &&
+                            (pair.kind != "HASH" ||
+                                (hasVerifiedHash(pair.survivorTrackId, pair.contentKey) &&
+                                    hasVerifiedHash(pair.mergedTrackId, pair.contentKey)))
+                        ) {
+                            // Cancellation must not leave the committed DB, feedback or search index
+                            // half-repaired. Check cancellation before starting the atomic work.
+                            currentCoroutineContext().ensureActive()
+                            if (stopAutomatic()) break
+                            val result = withContext(NonCancellable) {
+                                tools.mergeAutomatically(pair) { guard.canAbsorb(pair.mergedTrackId) }
+                            }
+                            if (result != null) {
+                                merged++
+                                changed = true
+                            }
                         }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
                         // A conflicting edit or queued playback wins. Leave unsafe identities alone.
                     }
+                    currentCoroutineContext().ensureActive()
+                    onProgress(ScanProgress(pass, index + 1, pairs.size, merged))
                 }
-            } while (changed)
+            } while (changed && !stopAutomatic())
+            onProgress(null)
             ScanResult(merged, toolsDao.remainingExactDuplicateGroups())
         }
     }
+
+    internal suspend fun reconcileAutomatically(): ScanResult = scan(automatic = true)
 
     @OptIn(kotlinx.coroutines.FlowPreview::class)
     fun initialize() {
@@ -125,7 +188,7 @@ class AutomaticTrackDeduplicator @Inject constructor(
                 .debounce(1_200L)
                 .collect {
                     try {
-                        scanExistingDuplicates()
+                        reconcileAutomatically()
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
