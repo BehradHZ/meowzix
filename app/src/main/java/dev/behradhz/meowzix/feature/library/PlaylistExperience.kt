@@ -186,6 +186,7 @@ internal fun PlaylistsSectionV3(
     onOpenPlaylist: (UUID) -> Unit,
     onCreate: (() -> Unit)? = null,
     onSaveQueue: (() -> Unit)? = null,
+    onImport: (() -> Unit)? = null,
 ) {
     var confirmSaveQueue by rememberSaveable { mutableStateOf(false) }
     if (confirmSaveQueue && onSaveQueue != null) {
@@ -269,7 +270,10 @@ internal fun PlaylistsSectionV3(
                 hazeState = hazeState,
                 modifier = Modifier.align(Alignment.TopCenter),
             ) {
-                onCreate?.let { MeowzixHeaderAction("New playlist", Icons.Rounded.Add, it) }
+                onCreate?.let { create ->
+                    if (onImport == null) MeowzixHeaderAction("New playlist", Icons.Rounded.Add, create)
+                    else PlaylistCreateMenu(onCreate = create, onImport = onImport)
+                }
                 onSaveQueue?.let {
                     MeowzixHeaderAction(
                         "Save queue", Icons.Rounded.PlaylistAdd,

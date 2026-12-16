@@ -190,6 +190,7 @@ fun PlaylistsRoute(
             },
         )
     }
+    var showImportPlaylist by rememberSaveable { mutableStateOf(false) }
     var selectedKey by rememberSaveable { mutableStateOf<String?>(null) }
     var showFavorites by rememberSaveable { mutableStateOf(false) }
     var newPlaylistTitle by rememberSaveable { mutableStateOf("New playlist") }
@@ -266,6 +267,7 @@ fun PlaylistsRoute(
                     showFavorites = false
                     selectedKey = CREATE_PLAYLIST_KEY
                 },
+                onImport = { showImportPlaylist = true },
                 onSaveQueue = { viewModel.saveQueueToPlaylist { id -> selectedKey = id.toString() } },
             )
         },
@@ -419,6 +421,17 @@ fun PlaylistsRoute(
             }
         },
     )
+    if (isActive && showImportPlaylist) {
+        PlaylistImportDialog(
+            onDismiss = { showImportPlaylist = false },
+            onImported = { id ->
+                showImportPlaylist = false
+                showFavorites = false
+                viewModel.selectPlaylist(id)
+                selectedKey = id.toString()
+            },
+        )
+    }
     TrackForwardOverlay(
         selection = forwardSelection,
         viewModel = forwardViewModel,

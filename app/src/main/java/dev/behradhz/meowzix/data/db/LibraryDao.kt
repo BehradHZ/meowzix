@@ -276,6 +276,28 @@ interface LibraryDao {
         """)
     suspend fun availableLocalPlaybackRows(): List<LocalPlaybackRow>
 
+    /** Match the visibility predicate of ordinary user playlists, including selected chat-only music. */
+    @Query("""
+        SELECT t.* FROM tracks t
+        WHERE t.hidden = 0 AND (
+            EXISTS (
+                SELECT 1 FROM track_sources s WHERE s.trackId = t.id
+                AND s.type = 'LOCAL_MEDIASTORE' AND s.availability = 'AVAILABLE_LOCAL'
+            ) OR EXISTS (
+                SELECT 1 FROM telegram_track_sources tg
+                INNER JOIN telegram_selected_sources chosen ON chosen.accountId = tg.accountId AND chosen.chatId = tg.chatId
+                INNER JOIN track_sources origin ON origin.id = tg.trackSourceId
+                WHERE origin.trackId = t.id AND origin.availability != 'MISSING'
+            ) OR (
+                t.addedToLibrary = 1 AND EXISTS (
+                    SELECT 1 FROM track_sources pinned WHERE pinned.trackId = t.id AND pinned.availability != 'MISSING'
+                )
+            )
+        )
+        ORDER BY t.normalizedTitle, t.normalizedArtist, t.id
+    """)
+    suspend fun playlistExchangeTracks(): List<TrackEntity>
+
     @Query("SELECT * FROM tracks")
     suspend fun allTracks(): List<TrackEntity>
 

@@ -375,6 +375,8 @@ fun UnifiedSettingsScreen(
                             showSubtitle = true,
                             subtitleMaxLines = 2,
                         )
+                        SettingsRowDivider()
+                        LibraryExportSettings()
                     }
                 }
             }

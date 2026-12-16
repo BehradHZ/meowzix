@@ -525,6 +525,7 @@ class PlaylistExperienceTest {
 
     @Test fun collectionEntryPointsKeepFavoritesCreationAndQueueSaving() {
         var created = 0
+        var imported = 0
         var savedQueue = 0
         var opened: UUID? = null
         var favoritesOpened = 0
@@ -538,11 +539,16 @@ class PlaylistExperienceTest {
                     onOpenPlaylist = { opened = it },
                     onCreate = { created++ },
                     onSaveQueue = { savedQueue++ },
+                    onImport = { imported++ },
                 )
             }
         }
         capture("playlists-light")
-        compose.onNodeWithContentDescription("New playlist").performClick()
+        compose.onNodeWithContentDescription("Playlist actions").performClick()
+        compose.onNodeWithText("Import playlist").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(1, imported); assertEquals(0, created) }
+        compose.onNodeWithContentDescription("Playlist actions").performClick()
+        compose.onNodeWithText("New playlist").performClick()
         compose.onNodeWithContentDescription("Save queue").performClick()
         compose.onNodeWithText("Save current queue?").assertIsDisplayed()
         compose.runOnIdle { assertEquals(0, savedQueue) }
